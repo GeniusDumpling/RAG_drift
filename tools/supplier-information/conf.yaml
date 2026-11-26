@@ -72,6 +72,7 @@ brands:
         - tousu.sina.cn
         - cninfo.com.cn
         - dfcfw.com
+        - sse.com.cn
         - auteltech.cn
         - auteltech.com
   hubsan:
@@ -151,7 +152,7 @@ llm:
   max_tokens: 16384              # 单次响应最大 token
   chunk_size: 10                # 每个请求分析多少条网页（分批避免超长）
   max_chunk_chars: 22000        # 长 PDF 按页/文本段分片，避免超出模型上下文
-  timeout: 120                  # 单次请求超时（秒）
+  timeout: 240                  # 单次请求超时（秒）
   max_retries: 3                # 单个请求失败时的重试次数
 
 # -- 供应商验证（supplier_verify.py，独立流程/定时执行）--

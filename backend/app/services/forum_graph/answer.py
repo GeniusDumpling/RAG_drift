@@ -83,6 +83,48 @@ def collect(settings, query):
 
                     for evidence in source["evidence"]:
                         loc = evidence["locator"]
+                        if loc.get("schema") == "forum-v2" or "post_start" not in loc:
+                            target_post = next(
+                                (p for p in material.posts if p.indexable and p.chunks), None
+                            )
+                            if target_post is None:
+                                continue
+                            chunk_id = target_post.chunks[0].chunk_id
+                            entry = ForumGraphAnswerEvidence(
+                                id=digest(
+                                    [
+                                        fact["id"],
+                                        loc.get("schema", "forum-v2"),
+                                        chunk_id,
+                                        evidence["quote"],
+                                    ]
+                                ),
+                                fact_id=fact["id"],
+                                source_id=material.source_id,
+                                content_item_id=UUID(material.content_item_id),
+                                post_id=target_post.id,
+                                post_number=target_post.number,
+                                author=target_post.author,
+                                post_url=material.url,
+                                quote=evidence["quote"],
+                                case_id=None,
+                                claim_id=None,
+                                role=loc.get("source_role", "claim"),
+                                act=loc.get("act", "topic_summary"),
+                                assertion=fact["assertion"],
+                                subject=fact["subject_entity"]["name"],
+                                predicate=fact["predicate"],
+                                object=fact["object_entity"]["name"]
+                                if fact["object_entity"]
+                                else None,
+                                value=fact["value"],
+                                qualifiers=fact["qualifiers"],
+                                outcome=None,
+                                combined_operations=False,
+                                accepted_answer=loc.get("accepted_answer", False),
+                            )
+                            records.setdefault(chunk_id, {})[entry.id] = entry
+                            continue
                         add(
                             Span(
                                 post_id=loc["post_id"],
@@ -156,7 +198,7 @@ async def recall(session, query, filters, settings):
                     for entry in records[str(item.chunk_id)].values()
                     if entry.content_item_id == item.content_item_id
                     and entry.post_id == chunk.chunk_metadata_json.get("post_id")
-                    and entry.quote in chunk.display_text
+                    and (entry.act == "topic_summary" or entry.quote in chunk.display_text)
                 ][:4]
                 if item.forum_graph_evidence:
                     safe.append(item)

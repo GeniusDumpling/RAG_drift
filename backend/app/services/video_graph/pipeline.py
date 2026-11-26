@@ -271,6 +271,7 @@ def run_pipeline(
     batch_size=5,
     retry_failed=False,
     dry_run=False,
+    unbuilt_only=False,
 ):
     """Plan a bounded batch, reuse the durable worker, then verify every selected video."""
     manifest_path, report_path = Path(manifest_path), Path(report_path)
@@ -288,6 +289,10 @@ def run_pipeline(
     if manifest_path.exists():
         plan = json.loads(manifest_path.read_text())
         validate_plan(plan, version)
+        if bool(plan.get("unbuilt_only", False)) != bool(unbuilt_only):
+            raise ValueError(
+                "既有清单的 unbuilt-only 范围与本次参数不一致，请保持一致或使用新清单路径"
+            )
         if requested and set(map(str, requested)) != set(plan.get("requested_content_ids", [])):
             raise ValueError("既有清单已固定视频范围，请复用原范围或使用新清单路径")
         if len(plan["items"]) > limit:
@@ -300,7 +305,8 @@ def run_pipeline(
             version,
             store=store,
             content_ids=requested or None,
-            include_current=True,
+            include_current=not unbuilt_only,
+            unbuilt_only=unbuilt_only,
         )
         available = len(plan["items"])
         plan["items"] = plan["items"][:limit]

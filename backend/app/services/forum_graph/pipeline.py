@@ -1,7 +1,13 @@
-"""Fixed bounded plans; assessment first, checkpointed windows, atomic topic publication."""
+"""Fixed bounded plans; 2-step topic extraction and atomic publication."""
 
+import asyncio
 import json
+import signal
+import threading
+import time
+from collections import Counter
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from sqlalchemy.orm import Session
 
@@ -10,18 +16,10 @@ from app.services.video_graph.material import LeaseLostError
 from app.services.video_graph.usage import merge_usage
 
 from .client import ForumClient
-from .extraction import (
-    assess,
-    assessment_record,
-    extract_window,
-    policy_id,
-    validate_assessment,
-    validate_result,
-)
+from .extraction import extract_topic, policy_id, validate_topic_result
 from .queries import verify
 from .source import BASES, SourceNotReady, inventory, load_material, save_json
 from .storage import now_ms
-from .windows import aggregate, make_windows
 
 
 def target_hash(settings):
@@ -54,15 +52,82 @@ def reconcile(store, engine, *, content_ids=None, forums=None):
 
 
 def observe_updates(store, engine, *, forums=None):
-    known = {r["id"]: r for r in store.known() if not r["withdrawn"]}
+    known = {r["id"]: r for r in store.known() if not r.get("withdrawn")}
+    if not known:
+        return
+    domains = {urlsplit(base).netloc: name for name, base in BASES.items()}
+    target_cids = []
+    for row in known.values():
+        forum = row.get("forum") or domains.get(row["id"].split(":")[1])
+        if (not forums or forum in forums) and row.get("content_item_id"):
+            target_cids.append(row["content_item_id"])
+    if not target_cids:
+        return
     with Session(engine) as session:
-        for cid in inventory(session, forums=forums):
+        for cid in target_cids:
             try:
                 material = load_material(session, cid)
             except SourceNotReady:
                 continue
             if material and material.source_id in known:
                 store.observe_update(material)
+
+
+def _inspect_plan_candidate(
+    settings,
+    session,
+    content_id,
+    *,
+    known,
+    policy,
+    content_ids,
+    retry_failed,
+    waiting,
+):
+    try:
+        material = load_material(session, content_id)
+    except SourceNotReady as exc:
+        if content_ids:
+            raise
+        waiting.append(dict(content_item_id=str(content_id), reason=str(exc)))
+        return None
+    if material is None:
+        return None
+    state = known.get(material.source_id)
+    if state and state["withdrawn"]:
+        if content_ids:
+            raise ValueError("显式来源图谱已撤回")
+        return None
+    if (
+        not content_ids
+        and state
+        and state.get("observed_fingerprint") == material.fingerprint
+        and state.get("update_first_seen") is not None
+        and now_ms() - state["update_first_seen"] < settings.forum_graph_max_wait_seconds * 1000
+        and now_ms() - state["update_last_seen"] < settings.forum_graph_debounce_seconds * 1000
+    ):
+        waiting.append(dict(content_item_id=str(content_id), reason="coalescing_updates"))
+        return None
+    bid = digest([material.source_id, material.fingerprint, policy])
+    current = state and state.get("desired_build_id") == bid
+    if not content_ids and current:
+        if state.get("status") in {"success", "skipped"}:
+            return None
+        if state.get("status") == "running" and (state.get("lease_until") or 0) >= now_ms():
+            return None
+        if state.get("status") in {"failed", "deferred"} and not retry_failed:
+            waiting.append(
+                dict(content_item_id=str(content_id), reason="retry_failed_required")
+            )
+            return None
+    return dict(
+        content_item_id=str(content_id),
+        source_id=material.source_id,
+        fingerprint=material.fingerprint,
+        build_id=bid,
+        unchanged=bool(current),
+        expected_desired_id=state.get("desired_build_id") if state else None,
+    )
 
 
 def plan(settings, store, engine, *, limit=20, content_ids=None, forums=None, retry_failed=False):
@@ -72,76 +137,123 @@ def plan(settings, store, engine, *, limit=20, content_ids=None, forums=None, re
         raise ValueError("最大合并等待时间不能小于静默期")
     policy = policy_id(settings)
     known = {r["id"]: r for r in store.known()} if store else {}
+    known_by_cid = {
+        r["content_item_id"]: r for r in known.values() if r.get("content_item_id")
+    }
     candidates, waiting = [], []
     with Session(engine) as session:
-        for content_id in inventory(session, forums=forums, content_ids=content_ids):
-            try:
-                material = load_material(session, content_id)
-            except SourceNotReady as exc:
-                if content_ids:
-                    raise
-                waiting.append(dict(content_item_id=str(content_id), reason=str(exc)))
-                continue
-            state = known.get(material.source_id)
-            if state and state["withdrawn"]:
-                if content_ids:
-                    raise ValueError("显式来源图谱已撤回")
-                continue
-            if (
-                not content_ids
-                and state
-                and state.get("observed_fingerprint") == material.fingerprint
-                and state.get("update_first_seen") is not None
-                and now_ms() - state["update_first_seen"]
-                < settings.forum_graph_max_wait_seconds * 1000
-                and now_ms() - state["update_last_seen"]
-                < settings.forum_graph_debounce_seconds * 1000
-            ):
-                waiting.append(dict(content_item_id=str(content_id), reason="coalescing_updates"))
-                continue
-            bid = digest([material.source_id, material.fingerprint, policy])
-            current = state and state.get("desired_build_id") == bid
-            if not content_ids and current:
-                if state.get("status") in {"success", "skipped"}:
-                    continue
-                if state.get("status") == "running" and (state.get("lease_until") or 0) >= now_ms():
-                    continue
-                if state.get("status") in {"failed", "deferred"} and not retry_failed:
-                    waiting.append(
-                        dict(content_item_id=str(content_id), reason="retry_failed_required")
-                    )
-                    continue
-            candidates.append(
-                dict(
-                    content_item_id=str(content_id),
-                    source_id=material.source_id,
-                    fingerprint=material.fingerprint,
-                    build_id=bid,
-                    unchanged=bool(current),
-                    expected_desired_id=state.get("desired_build_id") if state else None,
+        ids = inventory(session, forums=forums, content_ids=content_ids)
+        if content_ids or len(ids) <= limit * 2:
+            for content_id in ids:
+                entry = _inspect_plan_candidate(
+                    settings,
+                    session,
+                    content_id,
+                    known=known,
+                    policy=policy,
+                    content_ids=content_ids,
+                    retry_failed=retry_failed,
+                    waiting=waiting,
                 )
-            )
-    # Stable plans prefer changed/unseen material; selecting another plan moves
-    # through the historical backlog instead of repeatedly taking current topics.
+                if entry is not None:
+                    candidates.append(entry)
+        else:
+            budget = limit // 5
+            head_target = limit - budget
+            seen_idx = set()
+            fwd_new, fwd_unchanged, tail_buf = [], [], []
+            fwd_cursor = 0
+            while fwd_cursor < len(ids) and len(fwd_new) < head_target:
+                idx = fwd_cursor
+                fwd_cursor += 1
+                seen_idx.add(idx)
+                st = known_by_cid.get(str(ids[idx]))
+                if st and st.get("withdrawn"):
+                    continue
+                entry = _inspect_plan_candidate(
+                    settings,
+                    session,
+                    ids[idx],
+                    known=known,
+                    policy=policy,
+                    content_ids=content_ids,
+                    retry_failed=retry_failed,
+                    waiting=waiting,
+                )
+                if entry is not None:
+                    (fwd_unchanged if entry["unchanged"] else fwd_new).append(entry)
+            if budget > 0:
+                for idx in range(len(ids) - 1, -1, -1):
+                    if len(tail_buf) >= budget:
+                        break
+                    if idx in seen_idx:
+                        continue
+                    seen_idx.add(idx)
+                    st = known_by_cid.get(str(ids[idx]))
+                    if st and st.get("withdrawn"):
+                        continue
+                    entry = _inspect_plan_candidate(
+                        settings,
+                        session,
+                        ids[idx],
+                        known=known,
+                        policy=policy,
+                        content_ids=content_ids,
+                        retry_failed=retry_failed,
+                        waiting=waiting,
+                    )
+                    if entry is not None:
+                        tail_buf.append(entry)
+                tail_buf.reverse()
+            extra = []
+            while fwd_cursor < len(ids) and (
+                len(fwd_new) + len(fwd_unchanged) + len(tail_buf) + len(extra) < limit
+            ):
+                idx = fwd_cursor
+                fwd_cursor += 1
+                if idx in seen_idx:
+                    continue
+                seen_idx.add(idx)
+                st = known_by_cid.get(str(ids[idx]))
+                if st and st.get("withdrawn"):
+                    continue
+                entry = _inspect_plan_candidate(
+                    settings,
+                    session,
+                    ids[idx],
+                    known=known,
+                    policy=policy,
+                    content_ids=content_ids,
+                    retry_failed=retry_failed,
+                    waiting=waiting,
+                )
+                if entry is not None:
+                    extra.append(entry)
+            candidates = fwd_new + fwd_unchanged + extra + tail_buf
     candidates.sort(key=lambda r: r["unchanged"])
-    # Reserve part of a continuously changing feed for old backlog topics.
     budget = min(limit // 5, len(candidates))
     selected = candidates[: max(0, limit - budget)]
     if budget:
         selected.extend(r for r in candidates[-budget:] if r not in selected)
     selected.extend(r for r in candidates if r not in selected)
     result = dict(
-        schema_version=1,
+        schema_version=2,
         policy=policy,
         target_hash=target_hash(settings),
         forums=sorted(forums or []),
-        window_chars=settings.forum_graph_window_chars,
-        context_chars=settings.forum_graph_context_chars,
+        max_topic_chars=settings.forum_graph_max_topic_chars,
         entries=selected[:limit],
         waiting=waiting,
     )
     result["plan_hash"] = digest(result)
     return result
+
+
+async def _locked(lock, fn, *args, **kwargs):
+    if lock is None:
+        return fn(*args, **kwargs)
+    async with lock:
+        return fn(*args, **kwargs)
 
 
 async def run_topic(
@@ -155,12 +267,15 @@ async def run_topic(
     retry_failed=False,
     cache_only=False,
     client_factory=ForumClient,
+    write_lock=None,
 ):
     with Session(engine) as session:
         material = load_material(session, entry["content_item_id"])
     if material is None or material.fingerprint != entry["fingerprint"]:
         raise SourceNotReady("计划来源已变化，请使用新的计划文件")
-    bid = store.enqueue(
+    bid = await _locked(
+        write_lock,
+        store.enqueue,
         material,
         policy,
         retry_failed=retry_failed,
@@ -168,13 +283,15 @@ async def run_topic(
     )
     if bid != entry["build_id"]:
         raise ValueError("计划目标与实际目标不一致")
-    claimed = store.claim(material.source_id, bid)
+    claimed = await _locked(write_lock, store.claim, material.source_id, bid)
     if claimed is None:
-        state = store.status(material.source_id)
+        state = await _locked(write_lock, store.status, material.source_id)
         status = state["b"]["status"]
         if status in {"success", "skipped"}:
             with Session(engine) as session:
-                check = verify(store, session, material.source_id, build_id=bid)
+                check = await _locked(
+                    write_lock, verify, store, session, material.source_id, build_id=bid
+                )
             return dict(
                 source_id=material.source_id,
                 build_id=bid,
@@ -187,8 +304,7 @@ async def run_topic(
     output = json.loads(build["output_json"])
     output.update(
         policy=policy,
-        window_chars=settings.forum_graph_window_chars,
-        context_chars=settings.forum_graph_context_chars,
+        max_topic_chars=settings.forum_graph_max_topic_chars,
     )
     previous_usage = output.get("usage", {})
 
@@ -203,47 +319,52 @@ async def run_topic(
         output=output,
         checkpoint=checkpoint,
     )
-    windows = make_windows(
-        material,
-        max_chars=settings.forum_graph_window_chars,
-        context_chars=settings.forum_graph_context_chars,
-    )
-    cached_assessments = output.get("assessments", {})
-    cached_windows = {**output.get("window_cache", {}), **output.get("windows", {})}
-    output["assessments"], output["windows"] = {}, {}
-    output["window_cache"] = cached_windows
+    cached_extraction = output.get("extraction")
     try:
-        # All current windows are assessed before any extraction is allowed.
-        for window in windows:
-            old = cached_assessments.get(window.id)
-            value = None
-            if (
-                old
-                and old["fingerprint"] == window.fingerprint(material)
-                and old["policy"] == policy
-            ):
-                try:
-                    value = validate_assessment(material, window, policy, old)
-                    client.usage.replay("assessment")
-                except (ValueError, KeyError):
-                    pass
-            if value is None:
-                value = await assess(material, window, client)
-            output["assessments"][window.id] = assessment_record(material, window, policy, value)
-            client.heartbeat()
-        summary = aggregate(windows, {k: r["value"] for k, r in output["assessments"].items()})
+        extraction_result = None
+        if cached_extraction:
+            try:
+                extraction_result = validate_topic_result(
+                    material,
+                    policy,
+                    cached_extraction,
+                    max_topic_chars=settings.forum_graph_max_topic_chars,
+                )
+                client.usage.replay("topic_extraction")
+            except (ValueError, KeyError):
+                extraction_result = None
+        if extraction_result is None:
+            extraction_result = await extract_topic(
+                material,
+                client,
+                policy,
+                max_topic_chars=settings.forum_graph_max_topic_chars,
+            )
+        output["extraction"] = extraction_result
+        summary = {
+            "decision": extraction_result["decision"],
+            "reason_code": extraction_result["reason_code"],
+            "reason": extraction_result["reason"],
+        }
         output["assessment"] = summary
-        if summary["decision"] != "extract":
-            status = "skipped" if summary["decision"] == "skip" else "deferred"
-            with Session(engine) as session, session.begin():
-                current = load_material(session, material.content_item_id, lock=True)
-                if current is None or current.fingerprint != material.fingerprint:
-                    raise SourceNotReady("终态提交前来源已变化")
-                store.finish(material.source_id, bid, token, output, status, material=material)
-            check = None
-            if status == "skipped":
-                with Session(engine) as session:
-                    check = verify(store, session, material.source_id, build_id=bid)
+        client.heartbeat()
+        if extraction_result["decision"] != "extract":
+            status = "skipped" if extraction_result["decision"] == "skip" else "deferred"
+
+            def _commit_non_extract():
+                with Session(engine) as session, session.begin():
+                    current = load_material(session, material.content_item_id, lock=True)
+                    if current is None or current.fingerprint != material.fingerprint:
+                        raise SourceNotReady("终态提交前来源已变化")
+                    store.finish(
+                        material.source_id, bid, token, output, status, material=material
+                    )
+                if status == "skipped":
+                    with Session(engine) as session:
+                        return verify(store, session, material.source_id, build_id=bid)
+                return None
+
+            check = await _locked(write_lock, _commit_non_extract)
             return dict(
                 source_id=material.source_id,
                 build_id=bid,
@@ -252,32 +373,24 @@ async def run_topic(
                 verification=check,
                 usage=client.usage.snapshot(),
             )
-        for window in windows:
-            if window.id not in summary["extract_windows"]:
-                continue
-            old = cached_windows.get(window.id)
-            if old:
-                try:
-                    result = validate_result(material, window, policy, old, output["windows"])
-                    client.usage.replay("reviewed_window")
-                except (ValueError, KeyError):
-                    result = None
-            else:
-                result = None
-            if result is None:
-                result = await extract_window(material, window, client, policy, output["windows"])
-            output["windows"][window.id] = result
-            client.heartbeat()
-        output.pop("window_cache", None)
-        # No provider call holds a SQL source-row lock. Neo4j activation happens
-        # inside this short read lock; queries still revalidate afterwards.
-        with Session(engine) as session, session.begin():
-            current = load_material(session, material.content_item_id, lock=True)
-            if current is None or current.fingerprint != material.fingerprint:
-                raise SourceNotReady("模型运行期间来源已变化")
-            store.publish(current, windows, policy, bid, token, output)
-        with Session(engine) as session:
-            check = verify(store, session, material.source_id, build_id=bid)
+
+        def _commit_publish():
+            with Session(engine) as session, session.begin():
+                current = load_material(session, material.content_item_id, lock=True)
+                if current is None or current.fingerprint != material.fingerprint:
+                    raise SourceNotReady("模型运行期间来源已变化")
+                store.publish(
+                    current,
+                    policy,
+                    bid,
+                    token,
+                    output,
+                    max_topic_chars=settings.forum_graph_max_topic_chars,
+                )
+            with Session(engine) as session:
+                return verify(store, session, material.source_id, build_id=bid)
+
+        check = await _locked(write_lock, _commit_publish)
         return dict(
             source_id=material.source_id,
             build_id=bid,
@@ -286,6 +399,12 @@ async def run_topic(
             verification=check,
             usage=client.usage.snapshot(),
         )
+    except asyncio.CancelledError:
+        try:
+            store.release_lease(material.source_id, bid, token)
+        except Exception:
+            pass
+        raise
     except LeaseLostError:
         return dict(
             source_id=material.source_id,
@@ -296,7 +415,16 @@ async def run_topic(
     except Exception as exc:
         try:
             output["usage"] = merge_usage(previous_usage, client.usage.snapshot())
-            store.finish(material.source_id, bid, token, output, "failed", error=type(exc).__name__)
+            await _locked(
+                write_lock,
+                store.finish,
+                material.source_id,
+                bid,
+                token,
+                output,
+                "failed",
+                error=type(exc).__name__,
+            )
         except LeaseLostError:
             pass
         return dict(
@@ -322,8 +450,11 @@ async def run_pipeline(
     retry_failed=False,
     cache_only=False,
     dry_run=False,
+    concurrency=1,
     client_factory=ForumClient,
 ):
+    if concurrency < 1:
+        raise ValueError("并发数须为正整数")
     manifest, report, cache = Path(manifest), Path(report), Path(cache)
     if manifest.resolve() == report.resolve():
         raise ValueError("计划与报告不能使用同一路径")
@@ -385,25 +516,59 @@ async def run_pipeline(
         reconciled_withdrawals=withdrawn,
     )
     save_json(report, result)
-    for entry in selection["entries"]:
-        try:
-            outcome = await run_topic(
-                settings,
-                store,
-                engine,
-                entry,
-                policy=policy,
-                cache=cache,
-                retry_failed=retry_failed,
-                cache_only=cache_only,
-                client_factory=client_factory,
-            )
-        except Exception as exc:
-            outcome = dict(
-                source_id=entry["source_id"], status="failed", error_type=type(exc).__name__
-            )
-        result["results"].append(outcome)
-        save_json(report, result)
+    entries = selection["entries"]
+    if concurrency == 1:
+        for entry in entries:
+            try:
+                outcome = await run_topic(
+                    settings,
+                    store,
+                    engine,
+                    entry,
+                    policy=policy,
+                    cache=cache,
+                    retry_failed=retry_failed,
+                    cache_only=cache_only,
+                    client_factory=client_factory,
+                )
+            except Exception as exc:
+                outcome = dict(
+                    source_id=entry["source_id"], status="failed", error_type=type(exc).__name__
+                )
+            result["results"].append(outcome)
+            save_json(report, result)
+    else:
+        sem = asyncio.Semaphore(concurrency)
+        write_lock = asyncio.Lock()
+        ordered = [None] * len(entries)
+
+        async def _run_indexed(idx, entry):
+            async with sem:
+                try:
+                    outcome = await run_topic(
+                        settings,
+                        store,
+                        engine,
+                        entry,
+                        policy=policy,
+                        cache=cache,
+                        retry_failed=retry_failed,
+                        cache_only=cache_only,
+                        client_factory=client_factory,
+                        write_lock=write_lock,
+                    )
+                except Exception as exc:
+                    outcome = dict(
+                        source_id=entry["source_id"],
+                        status="failed",
+                        error_type=type(exc).__name__,
+                    )
+                ordered[idx] = outcome
+                result["results"] = [item for item in ordered if item is not None]
+                save_json(report, result)
+
+        await asyncio.gather(*(_run_indexed(i, entry) for i, entry in enumerate(entries)))
+        result["results"] = ordered
     result["status"] = (
         "success"
         if all(
@@ -420,3 +585,253 @@ async def run_pipeline(
     result["cumulative_usage"] = merge_usage(previous.get("cumulative_usage", {}), usage)
     save_json(report, result)
     return result
+
+
+async def run_backfill(
+    settings,
+    store,
+    engine,
+    *,
+    report,
+    cache,
+    limit=None,
+    batch_size=50,
+    concurrency=4,
+    forums=None,
+    retry_failed=False,
+    retry_deferred=False,
+    cache_only=False,
+    dry_run=False,
+    client_factory=ForumClient,
+    progress=None,
+):
+    if batch_size < 1 or concurrency < 1 or (limit is not None and limit < 1):
+        raise ValueError("限额、批大小与并发数须为正整数")
+    policy = policy_id(settings)
+    target = target_hash(settings)
+    known_rows = store.known() if store else []
+    known_by_cid = {r["content_item_id"]: r for r in known_rows if r.get("content_item_id")}
+    with Session(engine) as session:
+        all_ids = [str(cid) for cid in inventory(session, forums=forums)]
+
+    now = now_ms()
+    already_done = 0
+    skipped_by_state = Counter()
+    pending_ids = []
+    for cid in all_ids:
+        state = known_by_cid.get(cid)
+        if state is not None:
+            if state.get("withdrawn"):
+                skipped_by_state["withdrawn"] += 1
+                continue
+            same_policy = state.get("policy") == policy
+            st = state.get("status")
+            if same_policy and st in {"success", "skipped"}:
+                already_done += 1
+                skipped_by_state[st] += 1
+                continue
+            if same_policy and st == "running" and (state.get("lease_until") or 0) >= now:
+                skipped_by_state["running"] += 1
+                continue
+            if same_policy and st == "deferred" and not retry_deferred:
+                skipped_by_state["deferred"] += 1
+                continue
+            if same_policy and st == "failed" and not retry_failed:
+                skipped_by_state["failed"] += 1
+                continue
+        pending_ids.append(cid)
+
+    selected_ids = pending_ids[:limit] if limit is not None else pending_ids
+    if dry_run:
+        return dict(
+            status="read_only",
+            policy=policy,
+            target_hash=target,
+            forums=sorted(forums or []),
+            inventory_total=len(all_ids),
+            already_done=already_done,
+            skipped_by_state=dict(skipped_by_state),
+            pending_total=len(pending_ids),
+            selected_total=len(selected_ids),
+            batch_size=batch_size,
+            concurrency=concurrency,
+            sample_pending_content_ids=selected_ids[:10],
+        )
+
+    report, cache = Path(report), Path(cache)
+    withdrawn = reconcile(store, engine, forums=forums) if known_rows else []
+    previous = {}
+    if report.exists():
+        try:
+            loaded = json.loads(report.read_text())
+            if loaded.get("policy") == policy and loaded.get("target_hash") == target:
+                previous = loaded
+        except (ValueError, OSError):
+            previous = {}
+    prev_cum_usage = previous.get("cumulative_usage", {})
+
+    t_start = time.monotonic()
+    last_save = t_start
+    counts = Counter()
+    items = []
+    failed_items = []
+    deferred_items = []
+    not_ready_items = []
+    usage = {}
+    processed = 0
+    stop_requested = False
+
+    def _snapshot(status_label):
+        elapsed = round(max(time.monotonic() - t_start, 0.001), 2)
+        return dict(
+            status=status_label,
+            policy=policy,
+            target_hash=target,
+            forums=sorted(forums or []),
+            inventory_total=len(all_ids),
+            already_done=already_done,
+            skipped_by_state=dict(skipped_by_state),
+            selected_total=len(selected_ids),
+            processed=processed,
+            remaining=max(0, len(selected_ids) - processed),
+            counts=dict(counts),
+            items=items,
+            failed_items=failed_items,
+            deferred_items=deferred_items,
+            not_ready_items=not_ready_items,
+            reconciled_withdrawals=withdrawn,
+            elapsed_s=elapsed,
+            usage=usage,
+            cumulative_usage=merge_usage(prev_cum_usage, usage),
+        )
+
+    prev_sigint = prev_sigterm = None
+    on_main = threading.current_thread() is threading.main_thread()
+    if on_main:
+        prev_sigint = signal.getsignal(signal.SIGINT)
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+
+        def _handle_stop(signum, _frame):
+            nonlocal stop_requested
+            if stop_requested:
+                signal.signal(signum, prev_sigint if signum == signal.SIGINT else prev_sigterm)
+                raise KeyboardInterrupt
+            stop_requested = True
+
+        signal.signal(signal.SIGINT, _handle_stop)
+        signal.signal(signal.SIGTERM, _handle_stop)
+
+    save_json(report, _snapshot("running"))
+    write_lock = asyncio.Lock()
+    sem = asyncio.Semaphore(concurrency)
+    try:
+        for start in range(0, len(selected_ids), batch_size):
+            if stop_requested:
+                break
+            batch_cids = selected_ids[start : start + batch_size]
+            entries = []
+            with Session(engine) as session:
+                for cid in batch_cids:
+                    if stop_requested:
+                        break
+                    try:
+                        material = load_material(session, cid)
+                    except SourceNotReady as exc:
+                        not_ready_items.append(dict(content_item_id=cid, reason=str(exc)))
+                        counts["not_ready"] += 1
+                        processed += 1
+                        continue
+                    if material is None:
+                        not_ready_items.append(dict(content_item_id=cid, reason="missing"))
+                        counts["not_ready"] += 1
+                        processed += 1
+                        continue
+                    st = known_by_cid.get(cid)
+                    entries.append(
+                        dict(
+                            content_item_id=cid,
+                            source_id=material.source_id,
+                            fingerprint=material.fingerprint,
+                            build_id=digest([material.source_id, material.fingerprint, policy]),
+                            expected_desired_id=st.get("desired_build_id") if st else None,
+                        )
+                    )
+
+            async def _run_one(entry):
+                async with sem:
+                    if stop_requested:
+                        return None
+                    try:
+                        return await run_topic(
+                            settings,
+                            store,
+                            engine,
+                            entry,
+                            policy=policy,
+                            cache=cache,
+                            retry_failed=retry_failed or retry_deferred,
+                            cache_only=cache_only,
+                            client_factory=client_factory,
+                            write_lock=write_lock,
+                        )
+                    except Exception as exc:
+                        return dict(
+                            source_id=entry["source_id"],
+                            status="failed",
+                            error_type=type(exc).__name__,
+                        )
+
+            tasks = [asyncio.create_task(_run_one(entry)) for entry in entries]
+            for fut in asyncio.as_completed(tasks):
+                outcome = await fut
+                if outcome is None:
+                    continue
+                processed += 1
+                st = outcome["status"]
+                counts[st] += 1
+                usage = merge_usage(usage, outcome.get("usage", {}))
+                ver = outcome.get("verification") or {}
+                ass = outcome.get("assessment") or {}
+                item_summary = {
+                    "source_id": outcome.get("source_id"),
+                    "status": st,
+                    "decision": ass.get("decision"),
+                    "reason_code": ass.get("reason_code"),
+                    "entities": (ver.get("counts") or {}).get("entities", 0),
+                    "facts": ver.get("facts", 0),
+                }
+                if outcome.get("error_type"):
+                    item_summary["error_type"] = outcome["error_type"]
+                items.append(item_summary)
+                if st == "deferred":
+                    deferred_items.append(item_summary)
+                elif st not in {"success", "already_current", "skipped"}:
+                    failed_items.append(item_summary)
+                if progress is not None:
+                    progress(_snapshot("running"))
+                now_mono = time.monotonic()
+                if now_mono - last_save >= 5.0:
+                    save_json(report, _snapshot("running"))
+                    last_save = now_mono
+            save_json(report, _snapshot("running"))
+            last_save = time.monotonic()
+    finally:
+        if on_main:
+            signal.signal(signal.SIGINT, prev_sigint)
+            signal.signal(signal.SIGTERM, prev_sigterm)
+
+    if stop_requested:
+        final_status = "interrupted"
+    elif (
+        counts["failed"]
+        + counts["verification_failed"]
+        + counts["lease_lost"]
+        + counts["not_ready"]
+        > 0
+    ):
+        final_status = "incomplete"
+    else:
+        final_status = "success"
+    final_report = _snapshot(final_status)
+    save_json(report, final_report)
+    return final_report

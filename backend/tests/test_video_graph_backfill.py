@@ -129,3 +129,112 @@ def test_stale_source_withdrawal_and_competing_active_version_do_not_enqueue(tmp
         "withdrawn",
         "active_version_conflict",
     }
+
+
+def test_create_plan_unbuilt_only_skips_legacy_and_current_active_builds():
+    legacy, current, unbuilt, failed_unbuilt, withdrawn = [material() for _ in range(5)]
+    ordered = [legacy, current, unbuilt, failed_unbuilt, withdrawn]
+    by_id = {m.id: m for m in ordered}
+    states = {
+        legacy.id: dict(
+            active_id="old-build",
+            version="video-graph-v2:old",
+            fingerprint=legacy.fingerprint,
+            status="success",
+        ),
+        current.id: dict(
+            active_id="cur-build",
+            version="test-v2",
+            fingerprint=current.fingerprint,
+            status="success",
+        ),
+        unbuilt.id: {},
+        failed_unbuilt.id: dict(
+            active_id=None,
+            version=None,
+            fingerprint=None,
+            status=None,
+        ),
+        withdrawn.id: dict(withdrawn=True),
+    }
+
+    class QuerySession(SourceSession):
+        def scalars(self, query):
+            return [m.id for m in ordered]
+
+    with (
+        patch.object(backfill, "Session", return_value=QuerySession()),
+        patch.object(backfill, "load_material", side_effect=lambda _, cid: by_id[cid]),
+        patch.object(backfill, "state_snapshot", side_effect=lambda _, cid, store: states[cid]),
+    ):
+        default_plan = backfill.create_plan(None, "test-v2", store=object(), include_current=True)
+        unbuilt_plan = backfill.create_plan(
+            None, "test-v2", store=object(), include_current=True, unbuilt_only=True
+        )
+
+    assert [row["content_id"] for row in default_plan["items"]] == [
+        str(legacy.id),
+        *sorted([str(unbuilt.id), str(failed_unbuilt.id)]),
+        str(current.id),
+    ]
+    assert unbuilt_plan["unbuilt_only"] is True
+    assert [row["content_id"] for row in unbuilt_plan["items"]] == sorted(
+        [str(unbuilt.id), str(failed_unbuilt.id)]
+    )
+    assert all(row["reason"] == "unbuilt" for row in unbuilt_plan["items"])
+    assert unbuilt_plan["counts"] == {
+        "scanned": 5,
+        "current": 1,
+        "withdrawn": 1,
+        "skipped_built": 1,
+        "candidates": 2,
+    }
+
+
+def test_run_pipeline_unbuilt_only_enforces_manifest_mode_and_cli_parsing(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    from app.services.video_graph import pipeline as pipeline_mod
+
+    m = material()
+    manifest, report = tmp_path / "p.json", tmp_path / "r.json"
+    plan = plan_for([m])
+    plan["unbuilt_only"] = True
+    plan["counts"] = {"scanned": 1, "selected": 1}
+    backfill.save_plan(manifest, plan)
+    with pytest.raises(ValueError, match="unbuilt-only"):
+        list(
+            pipeline_mod.run_pipeline(
+                None,
+                Extractor(),
+                manifest,
+                report,
+                store=object(),
+                dry_run=True,
+                unbuilt_only=False,
+            )
+        )
+    events = list(
+        pipeline_mod.run_pipeline(
+            None,
+            Extractor(),
+            manifest,
+            report,
+            store=object(),
+            dry_run=True,
+            unbuilt_only=True,
+        )
+    )
+    assert events[-1]["stage"] == "pipeline_plan" and events[-1]["selected"] == 1
+
+    cli_path = Path(__file__).resolve().parents[2] / "tools/video-knowledge-graph/build_graph.py"
+    spec = importlib.util.spec_from_file_location("vg_cli_unbuilt_test", cli_path)
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    parsed = cli.parse_args(
+        ["pipeline", "--manifest", "m.json", "--report", "r.json", "--unbuilt-only"]
+    )
+    assert parsed.unbuilt_only is True
+    parsed_plan = cli.parse_args(["plan-backfill", "--manifest", "m.json", "--unbuilt-only"])
+    assert parsed_plan.unbuilt_only is True

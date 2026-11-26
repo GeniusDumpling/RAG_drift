@@ -1,22 +1,14 @@
-"""Independent native/shared readback with current PostgreSQL evidence validation."""
+"""Independent shared-KG readback with current PostgreSQL source validation."""
 
 import json
 
 from app.services.knowledge_graph import queries as shared
-from app.services.knowledge_graph.schema import digest, normalized
+from app.services.knowledge_graph.schema import normalized
 
-from .extraction import validate_assessment
+from .extraction import validate_topic_result
 from .projection import compile_output
 from .source import Material, load_material, validate_archives
 from .storage import ForumGraphStore
-from .windows import aggregate, make_windows
-
-
-def ordered(rows):
-    return dict(
-        nodes={k: sorted(v, key=lambda r: r["id"]) for k, v in rows["nodes"].items()},
-        edges=sorted(rows["edges"], key=lambda r: r["id"]),
-    )
 
 
 def verify(store, session, source_id, *, build_id=None):
@@ -26,8 +18,6 @@ def verify(store, session, source_id, *, build_id=None):
     desired = state["b"]
     if desired is None:
         return dict(verified=False, source_id=source_id, checks={"build": False})
-    # A failed policy upgrade must not hide a valid active build whose source
-    # is unchanged. Explicit build verification still checks the desired target.
     bid = build_id or state["s"].get("active_build_id") or desired["id"]
     record = store.read("MATCH(b:FGBuild {id:$bid}) RETURN b", bid=bid)
     if not record:
@@ -48,21 +38,16 @@ def verify(store, session, source_id, *, build_id=None):
     )
     if not all(checks.values()):
         return dict(verified=False, source_id=source_id, build_id=bid, checks=checks)
-    windows = make_windows(
-        material, max_chars=output["window_chars"], context_chars=output["context_chars"]
+
+    max_topic_chars = output.get("max_topic_chars", 12000)
+    extraction_result = validate_topic_result(
+        material, build["policy"], output["extraction"], max_topic_chars=max_topic_chars
     )
-    assessments = output.get("assessments", {})
-    summary = aggregate(windows, {k: v["value"] for k, v in assessments.items()})
-    checks["assessment_current"] = all(
-        assessments[w.id]["fingerprint"] == w.fingerprint(material)
-        and assessments[w.id]["policy"] == build["policy"]
-        for w in windows
-    )
-    for window in windows:
-        validate_assessment(material, window, build["policy"], assessments[window.id])
+    checks["extraction_current"] = True
+
     if build["status"] == "skipped":
         checks.update(
-            skipped=summary["decision"] == "skip",
+            skipped=extraction_result["decision"] == "skip",
             no_active_native=state["s"].get("active_build_id") is None,
         )
         shared_state = store.read("MATCH(s:KGSource {id:$id}) RETURN s", id=source_id)
@@ -74,6 +59,7 @@ def verify(store, session, source_id, *, build_id=None):
             status="skipped",
             checks=checks,
         )
+
     checks["active"] = (
         state["s"].get("active_build_id") == bid
         and not state["s"].get("stale")
@@ -81,17 +67,16 @@ def verify(store, session, source_id, *, build_id=None):
     )
     if not all(checks.values()):
         return dict(verified=False, source_id=source_id, build_id=bid, checks=checks)
+
     frozen = Material.model_validate(output["material"])
     validate_archives(session, frozen)
     checks["frozen_source"] = frozen.fingerprint == material.fingerprint
-    rows, publication = compile_output(frozen, windows, output, build["policy"], bid)
-    actual = ForumGraphStore.native_rows(store, bid)
-    checks.update(
-        native_equal=ordered(rows) == ordered(actual),
-        native_hash=digest(rows) == output.get("native_hash"),
-        publication_hash=publication.payload_hash == output.get("publication_hash"),
+    publication = compile_output(
+        frozen, output, build["policy"], bid, max_topic_chars=max_topic_chars
     )
+    checks["publication_hash"] = publication.payload_hash == output.get("publication_hash")
     checks["shared_equal"] = shared.verify(store, source_id, publication)["verified"]
+
     current = load_material(session, material.content_item_id)
     state_after = ForumGraphStore.status(store, source_id)
     checks["unchanged"] = (
@@ -106,7 +91,7 @@ def verify(store, session, source_id, *, build_id=None):
         source_id=source_id,
         build_id=bid,
         checks=checks,
-        counts={label: len(values) for label, values in rows["nodes"].items()},
+        counts={"entities": len(publication.entities)},
         facts=len(publication.facts),
         evidence=sum(len(f.evidence) for f in publication.facts),
     )
@@ -169,19 +154,20 @@ def review_bundle(store, session, source_id):
         raise ValueError("不能导出尚未通过完整回读验证的主题")
     build = store.read("MATCH(b:FGBuild {id:$bid}) RETURN b", bid=check["build_id"])[0]["b"]
     output = json.loads(build["output_json"])
-    result = dict(verification=check, status=status_summary(store, source_id))
+    result = dict(
+        verification=check,
+        status=status_summary(store, source_id),
+        extraction=output["extraction"],
+    )
     if check.get("status") == "skipped":
-        result["assessments"] = output["assessments"]
         return result
     source = Material.model_validate(output["material"])
-    windows = make_windows(
-        source, max_chars=output["window_chars"], context_chars=output["context_chars"]
+    publication = compile_output(
+        source,
+        output,
+        build["policy"],
+        build["id"],
+        max_topic_chars=output.get("max_topic_chars", 12000),
     )
-    _, publication = compile_output(source, windows, output, build["policy"], build["id"])
-    result.update(
-        native=ForumGraphStore.native_rows(store, build["id"]),
-        publication=publication.model_dump(),
-        assessments=output["assessments"],
-        reviewed_windows=output["windows"],
-    )
+    result["publication"] = publication.model_dump()
     return result

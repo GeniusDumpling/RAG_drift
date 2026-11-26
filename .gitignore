@@ -58,6 +58,8 @@ logs/
 /tools/supplier-information/search_results/
 /tools/supplier-information/logs/
 /tools/web-crawler/output/
+/neo4j-export/
+*.dump
 
 # 历史开发计划仅保留本地；部署、使用说明和测试继续跟踪。
 /docs/superpowers/

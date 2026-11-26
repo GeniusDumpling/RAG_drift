@@ -1,0 +1,1309 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>论坛主题级知识图谱 Golden 集 v2 · 已人工复核</title>
+<style>
+:root{font:16px/1.65 system-ui,sans-serif;color:#243443;background:#f5f7fa}
+body{max-width:1360px;margin:auto;padding:24px}h1{font-size:1.8rem}h2{font-size:1.35rem}
+h3{margin:22px 0 10px}a{color:#056292}button,input,select,textarea{font:inherit}
+button{cursor:pointer;background:#165f87;color:white;border:0;border-radius:5px;padding:7px 13px}
+button.ghost{background:#eef3f8;color:#1d3549;border:1px solid #c5d4e2}
+button.ghost.active{background:#165f87;color:white;border-color:#165f87}
+nav,.toolbar,.filter-pills{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.toolbar{position:sticky;top:0;background:#eaf1f8;padding:12px;z-index:2;
+border:1px solid #ccd9e5;border-radius:6px}
+.toolbar input{flex:1;min-width:220px;padding:7px}.toolbar small{width:100%}
+section{background:white;margin:22px 0;border:1px solid #d5dee8;padding:22px;border-radius:8px}
+table{border-collapse:collapse;width:100%;margin:10px 0}
+td,th{border:1px solid #d5dee8;padding:9px;text-align:left;vertical-align:top}
+th{background:#edf3f8}
+code{background:#eef2f6;padding:2px 5px;border-radius:3px;overflow-wrap:anywhere}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f7f8fa;padding:12px;
+border-radius:4px;margin:6px 0}
+.muted{color:#576c7e;font-size:.9rem}
+.badge{display:inline-block;padding:2px 9px;border-radius:4px;font-weight:600;font-size:.9rem}
+.badge-draft{background:#fff0c9;color:#6c4b00}
+.badge-extract{background:#dff4e4;color:#145a28}
+.badge-skip{background:#e4edf5;color:#27445c}
+.badge-defer{background:#fde7d9;color:#8a3500}
+.decision{display:grid;gap:6px;min-width:155px}
+.decision textarea{width:100%;box-sizing:border-box;min-height:58px;font-size:.9rem}
+.scroll{overflow:auto}.post{border-top:1px solid #ddd;padding-top:14px;scroll-margin-top:140px}
+.post:target{outline:3px solid #e5aa2a}.review-unit[data-verdict="accept"]{background:#f1faf3}
+.review-unit[data-verdict="change"],.review-unit[data-verdict="remove"]{background:#fff5e9}
+.metrics{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.metrics span{background:#edf3f8;padding:5px 10px;border-radius:4px}
+.triple{font-size:1.02rem;line-height:1.5}
+.item-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;
+align-items:flex-start}
+@media(max-width:700px){body{padding:10px}section{padding:12px}
+td,th{padding:7px}.toolbar{position:static}}
+@media print{.toolbar,.decision{display:none}section{break-before:page}details>div{display:block}}
+</style><body><h1>论坛主题级知识图谱 Golden 集 v2（主题概括版）</h1>
+<p><span class="badge badge-extract">human_reviewed · 已人工复核确认</span> 20 个完整主题（ArduPilot 10 题 + PX4 10 题；
+14 题 <code>extract</code> + 4 题 <code>skip</code> + 2 题 <code>defer</code>），
+与开发调优集零重叠。所有草稿答案由阅读冻结原帖直接标注，
+<code>external_model_calls = 0</code>。</p>
+<div class="metrics"><span>主题总数 <b>20</b></span><span>extract <b>14</b></span><span>skip <b>4</b></span><span>defer <b>2</b></span><span>可见帖子 <b>103</b></span><span>标准实体 <b>43</b></span><span>核心三元组 (core) <b>23</b></span><span>备选三元组 (acceptable) <b>10</b></span><span>边界/禁止反例 <b>31</b></span></div>
+<p>核心三元组谓词分布：{&#x27;reports_fault&#x27;: 11, &#x27;mitigates&#x27;: 8, &#x27;applied_to&#x27;: 1, &#x27;connected_to&#x27;: 2, &#x27;compatible_with&#x27;: 1}；超长主题拦截阈值：<code>12000</code> 字符。</p>
+<p class="muted">数据集 SHA-256：<code>4477cfc480b678924964025815efe64daf8a24a0591e9612831287485d0bd0c0</code><br>来源集合指纹：<code>6277e516faf042a2e05cf9ce7cdbbe96a2bfe3cf54695a4fcc9d980b8391d2e1</code></p>
+<details><summary>标注口径与复核指南（点开查看）</summary><ol><li>标注单元为完整论坛主题；遵循 forum-graph-v2 主题级概括语义：每个有效技术主题提炼 1–3 条核心 Entity -[predicate]-&gt; Entity 关系三元组。</li><li>门控三态：extract（无人机技术生态且含具名实体与可入图技术知识）、skip（纯公告/招聘/二手交易/纯闲聊或无具体技术信息）、defer（总字符超过 12,000 或正文缺关键截图/日志致无法判断）。</li><li>谓词仅限 5 个允许值：reports_fault、mitigates、connected_to、compatible_with、applied_to；端点类型须严格满足 RELATION_TYPE_RULES。</li><li>纯版本号（如 4.5.7）、参数名（如 ATC_STR_RAT_FF / RTL_ALT / SERIAL1_OPTIONS）、波特率、端口编号等不建为实体，放入 qualifiers 字符串字典或中文 summary。</li><li>三层标准答案：core_relations 为 1–3 条核心概括；acceptable_relations 为忠实于原文且可替代核心名额的合法备选三元组；exclusions 明示易错反例或被后续楼层推翻的无效方案。</li><li>复核方式：在离线 HTML 页面逐项选择「保留 / 需修改 / 删除」并补充漏标或修改意见，导出复核 JSON 后再统一修订并冻结为 human_reviewed。</li></ol><p>复核方式：逐题检查门控决策（extract/skip/defer）、实体表、1–3 条核心三元组、可接受备选三元组及禁止反例；在右侧选择「保留 / 需修改 / 删除」并填写意见，完成后点击「导出复核意见」保存 JSON。</p></details>
+<div class="toolbar"><input id="search" aria-label="筛选主题" placeholder="筛选：ID、标题、型号、谓词、原文…"><div class="filter-pills"><button type="button" class="ghost active" data-filter="all">全部 (20)</button><button type="button" class="ghost" data-filter="extract">extract (14)</button><button type="button" class="ghost" data-filter="skip">skip (4)</button><button type="button" class="ghost" data-filter="defer">defer (2)</button><button type="button" class="ghost" data-filter="pending">未复核</button></div><button type="button" id="export">导出复核意见</button><button type="button" id="expand">展开全部原文</button><span id="progress"></span><small id="storage-status" role="status"></small></div>
+<nav><a href="#FGV2-001">FGV2-001 · extract · ardupilot:125242</a><a href="#FGV2-002">FGV2-002 · extract · ardupilot:125574</a><a href="#FGV2-003">FGV2-003 · extract · ardupilot:125499</a><a href="#FGV2-004">FGV2-004 · extract · ardupilot:93416</a><a href="#FGV2-005">FGV2-005 · extract · ardupilot:125637</a><a href="#FGV2-006">FGV2-006 · extract · px4:24376</a><a href="#FGV2-007">FGV2-007 · extract · px4:24518</a><a href="#FGV2-008">FGV2-008 · extract · px4:10176</a><a href="#FGV2-009">FGV2-009 · extract · px4:24064</a><a href="#FGV2-010">FGV2-010 · extract · px4:22525</a><a href="#FGV2-011">FGV2-011 · extract · ardupilot:143014</a><a href="#FGV2-012">FGV2-012 · extract · ardupilot:97957</a><a href="#FGV2-013">FGV2-013 · extract · px4:25365</a><a href="#FGV2-014">FGV2-014 · extract · px4:22658</a><a href="#FGV2-015">FGV2-015 · skip · ardupilot:125125</a><a href="#FGV2-016">FGV2-016 · skip · ardupilot:144246</a><a href="#FGV2-017">FGV2-017 · skip · px4:23412</a><a href="#FGV2-018">FGV2-018 · skip · px4:50142</a><a href="#FGV2-019">FGV2-019 · defer · ardupilot:123179</a><a href="#FGV2-020">FGV2-020 · defer · px4:25183</a></nav>
+<section id="FGV2-001" class="item" data-decision="extract"><div class="item-head"><div><h2>FGV2-001 · How can I see parameters number (not value) from Mission Planner?</h2><p><b>ardupilot / 125242</b> · <a href="https://discuss.ardupilot.org/t/125242" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 8 帖 / 2882 字符 · <span class="badge badge-extract">extract · technical_information</span></p><p class="muted">content_item_id：<code>92fcfe52-d16e-4141-89fa-9eeeb3a6d9d8</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-001.item"><select aria-label="FGV2-001.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-001.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>主题讨论使用 Java 通过 MAVLink msg_param_set 设置飞控参数 RTL_ALT 时参数编号与 param_id 的用法问题，澄清 MAVLink 使用参数名而非数字编号及 target_system=0 问题，具备具体协议配置与排障知识。</p>
+<ul><li>原 v1 样本 FG001（8 帖，2,882 字符）。</li><li>核心矛盾在于发帖人误以为需要参数序号，且示例代码中 target_system=0；具体变量名 RTL_ALT 与语言 Java 放入 qualifiers/summary。</li></ul>
+<h3>标准实体（entities）</h3><div class="scroll"><table><thead><tr><th>Key / 规范名</th><th>类型与作用域</th><th>等价别名 / 备注</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><b>Mission Planner</b><br><code>mission_planner</code></td><td><code>software</code><br><code>global</code></td><td>aliases: <code>MP</code></td><td><div class="decision" data-review="FGV2-001.entity.mission_planner"><select aria-label="FGV2-001.entity.mission_planner 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-001.entity.mission_planner 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>MAVLink</b><br><code>mavlink</code></td><td><code>protocol</code><br><code>global</code></td><td><span class='muted'>无</span></td><td><div class="decision" data-review="FGV2-001.entity.mavlink"><select aria-label="FGV2-001.entity.mavlink 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-001.entity.mavlink 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>MAVLink 参数设置未生效</b><br><code>param_set_fault</code></td><td><code>fault</code><br><code>topic</code></td><td>aliases: <code>PARAM_SET 不生效</code></td><td><div class="decision" data-review="FGV2-001.entity.param_set_fault"><select aria-label="FGV2-001.entity.param_set_fault 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-001.entity.param_set_fault 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>以参数名作为 param_id 并配置 target_system</b><br><code>param_id_method</code></td><td><code>method</code><br><code>topic</code></td><td>aliases: <code>使用参数名作为 param_id</code></td><td><div class="decision" data-review="FGV2-001.entity.param_id_method"><select aria-label="FGV2-001.entity.param_id_method 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-001.entity.param_id_method 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>核心概括三元组（core_relations，1–3 条）</h3><div class="scroll"><table><thead><tr><th>Key</th><th>三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>r1</code></td><td><div class="triple"><b>MAVLink</b> <code>mavlink</code> —[<b>reports_fault</b>]→ <b>MAVLink 参数设置未生效</b> <code>param_set_fault</code></div><p>用户在 Java 中通过 MAVLink msg_param_set 发送 RTL_ALT 字节设置参数时未生效（且 target_system 为 0）。</p></td><td><pre>{
+  &quot;parameter&quot;: &quot;RTL_ALT&quot;,
+  &quot;language&quot;: &quot;Java&quot;,
+  &quot;message&quot;: &quot;msg_param_set&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-001.core.r1"><select aria-label="FGV2-001.core.r1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-001.core.r1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>r2</code></td><td><div class="triple"><b>以参数名作为 param_id 并配置 target_system</b> <code>param_id_method</code> —[<b>mitigates</b>]→ <b>MAVLink 参数设置未生效</b> <code>param_set_fault</code></div><p>回帖说明 MAVLink PARAM_SET 无需数字序号而应传入参数名字符串作为 param_id，并需正确设置非零 target_system。</p></td><td><pre>{
+  &quot;parameter&quot;: &quot;RTL_ALT&quot;,
+  &quot;issue&quot;: &quot;target_system=0&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-001.core.r2"><select aria-label="FGV2-001.core.r2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-001.core.r2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>可接受备选三元组（acceptable_relations）</h3>
+<div class="scroll"><table><thead><tr><th>Key</th><th>备选三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>a1</code></td><td><div class="triple"><b>Mission Planner</b> <code>mission_planner</code> —[<b>compatible_with</b>]→ <b>MAVLink</b> <code>mavlink</code></div><p>通过 Mission Planner 查看飞控参数名称并借助 MAVLink 协议进行参数读写。</p></td><td><pre>{
+  &quot;parameter&quot;: &quot;RTL_ALT&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-001.acceptable.a1"><select aria-label="FGV2-001.acceptable.a1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-001.acceptable.a1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>boundary</code></td><td>RTL_ALT / target_system / param_id 建为实体</td><td>参数名与协议字段属于属性/标识符，不应单独建为技术实体。</td><td><div class="decision" data-review="FGV2-001.exclusion.ex1"><select aria-label="FGV2-001.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-001.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>ex2</code><br><code>boundary</code></td><td>从论坛域名直接推断固件并写入实体</td><td>原帖仅提及 Mission Planner 与 MAVLink，未指明具体飞控机型或固件版本。</td><td><div class="decision" data-review="FGV2-001.exclusion.ex2"><select aria-label="FGV2-001.exclusion.ex2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-001.exclusion.ex2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-001-p496737"><h4>#1 · 99npntpgs</h4><p class="muted">post_id=496737 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/125242/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>To be able to set a parameter via Mavlink I need the parameter number and the value I want to change the parameter to. However, I&#x27;m having quite some trouble finding what is the parameter number I need (in particular RTL_ALT). In Mission Planner I can see the parameters with their names and values, but I can&#x27;t find their numbers.
+
+Any help is much appreciated.</pre></article>
+<article class="post" id="FGV2-001-p496740"><h4>#2 · Eosbandi</h4><p class="muted">post_id=496740 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/125242/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>[quote=&quot;99npntpgs, post:1, topic:125242&quot;]
+To be able to set a parameter via Mavlink I need the parameter number
+[/quote]
+
+No you don&#x27;t need that
+![image|690x309](upload://eUb5VKRBkauyCTe3dOekC9K9ILH.png)</pre></article>
+<article class="post" id="FGV2-001-p496750"><h4>#3 · 99npntpgs</h4><p class="muted">post_id=496750 · reply_to=2 · accepted=False · <a href="https://discuss.ardupilot.org/t/125242/3" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I see, but how can I get the onboard parameter id? I can&#x27;t find any list where the different param_id values are indicated. I&#x27;m trying to give as param &quot;RTL_ALT&quot;.toBytes() but it doesn&#x27;t work.</pre></article>
+<article class="post" id="FGV2-001-p496756"><h4>#4 · Eosbandi</h4><p class="muted">post_id=496756 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/125242/4" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>param_id is the name
+what language are you using ?</pre></article>
+<article class="post" id="FGV2-001-p498027"><h4>#5 · 99npntpgs</h4><p class="muted">post_id=498027 · reply_to=4 · accepted=False · <a href="https://discuss.ardupilot.org/t/125242/5" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I&#x27;m using JAVA. I get that I need to send the name of the param_id as it appears in the params list in mission planner: &quot;RTL_ALT&quot; (see picture attached).&#32;
+![Captura de pantalla 2024-10-29 133956|690x101](upload://cyzDMp0lOXDpKAD45FQV6Ewce5N.png)
+
+My main problem is that to send the param_id I need to convert it to Bytes first. I&#x27;m executing the following:
+```
+	msg_param_set msg = new msg_param_set();
+	msg.param_id = &quot;RTL_ALT&quot;.getBytes();
+	msg.param_value = 30;
+```
+You can see the declaration of param_id inside msg_param_set:
+```
+    /**
+    * Onboard parameter id, terminated by NULL if the length is less than 16 human-readable chars and WITHOUT null termination (NULL) byte if the length is exactly 16 chars - applications have to provide 16+1 bytes storage if the ID is stored as string
+    */
+    public byte param_id[] = new byte[16];
+```
+But this approach doesn&#x27;t seem to do anything.
+
+Also, sorry for the delay, I&#x27;ve had a horrible week with work.</pre></article>
+<article class="post" id="FGV2-001-p498034"><h4>#6 · Eosbandi</h4><p class="muted">post_id=498034 · reply_to=5 · accepted=False · <a href="https://discuss.ardupilot.org/t/125242/6" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>[quote=&quot;99npntpgs, post:5, topic:125242&quot;]
+`&quot;RTL_ALT&quot;.getBytes()`
+[/quote]
+
+I will be a java issue, try debugging to see what bytes actually goes to the param_id[] array.</pre></article>
+<article class="post" id="FGV2-001-p498105"><h4>#7 · 99npntpgs</h4><p class="muted">post_id=498105 · reply_to=6 · accepted=False · <a href="https://discuss.ardupilot.org/t/125242/7" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>This are the elements inside param_id: [ 82, 84, 76, 95, 65, 76, 84]&#32;
+```
+0101 0010
+0101 0100
+0100 1100
+0101 1111
+0100 0001
+0100 1100
+0101 0100
+```
+
+Which is the ASCII conversion of RTL_ALT.
+
+Edit: added the mavlink message and param_id values from the debugging view, and the full method to set RTL_ALT
+
+![paquete_salida|600x500](upload://6Uj6SaPRboDTCqXVhCnMFYymyBv.png)
+![Captura de pantalla 2024-10-29 190157|628x477](upload://4gxZ5EfzUSTmAxsA0NDkzJk2zMb.png)
+
+```
+    public void altitudRTL(int altitud) {
+	System.out.println(&quot;Cambiando altitud de RTL&quot;);
+	MAVLinkPacket PaqueteSalida;
+	msg_param_set Mensaje = new msg_param_set();
+	Mensaje.param_id = &quot;RTL_ALT&quot;.getBytes();
+
+	Mensaje.param_value = altitud;
+
+	PaqueteSalida = Mensaje.pack();
+	PaqueteSalida.generateCRC();
+
+	mandarOrden(PaqueteSalida);
+    }
+
+```</pre></article>
+<article class="post" id="FGV2-001-p498150"><h4>#8 · Eosbandi</h4><p class="muted">post_id=498150 · reply_to=7 · accepted=False · <a href="https://discuss.ardupilot.org/t/125242/8" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>and to whom this message is supposed to send ? target_system is zero....
+
+https://mavlink.io/en/services/mavlink_id_assignment.html</pre></article>
+</div></details></section>
+<section id="FGV2-002" class="item" data-decision="extract"><div class="item-head"><div><h2>FGV2-002 · GPS NMEA communication reconnects over and over again</h2><p><b>ardupilot / 125574</b> · <a href="https://discuss.ardupilot.org/t/125574" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 2 帖 / 1094 字符 · <span class="badge badge-extract">extract · technical_information</span></p><p class="muted">content_item_id：<code>9e639deb-6c70-438c-9b9d-a16d4af77ce1</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-002.item"><select aria-label="FGV2-002.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-002.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>主题记录外置 NMEA GPS 接入 Cube Orange / Holybro Pixhawk 6X 时因仅输出 GGA 语句导致通信反复断连，并由发帖人确认启用 DTM、HDT 等多种 NMEA 数据流后解决。</p>
+<ul><li>原 v1 样本 FG002（2 帖，1,094 字符），属于明确自愈排障闭环案例。</li></ul>
+<h3>标准实体（entities）</h3><div class="scroll"><table><thead><tr><th>Key / 规范名</th><th>类型与作用域</th><th>等价别名 / 备注</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><b>Holybro Pixhawk 6X</b><br><code>pixhawk_6x</code></td><td><code>product</code><br><code>global</code></td><td>aliases: <code>Pixhawk 6X</code></td><td><div class="decision" data-review="FGV2-002.entity.pixhawk_6x"><select aria-label="FGV2-002.entity.pixhawk_6x 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-002.entity.pixhawk_6x 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>NMEA GPS</b><br><code>nmea</code></td><td><code>protocol</code><br><code>global</code></td><td>aliases: <code>NMEA</code></td><td><div class="decision" data-review="FGV2-002.entity.nmea"><select aria-label="FGV2-002.entity.nmea 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-002.entity.nmea 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>NMEA GPS 通信反复断开重连</b><br><code>nmea_reconnect_fault</code></td><td><code>fault</code><br><code>topic</code></td><td>aliases: <code>GPS signal lost and reconnects</code></td><td><div class="decision" data-review="FGV2-002.entity.nmea_reconnect_fault"><select aria-label="FGV2-002.entity.nmea_reconnect_fault 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-002.entity.nmea_reconnect_fault 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>启用 DTM/HDT 等多类 NMEA 数据流</b><br><code>enable_nmea_streams</code></td><td><code>method</code><br><code>topic</code></td><td>aliases: <code>enable additional NMEA streams</code></td><td><div class="decision" data-review="FGV2-002.entity.enable_nmea_streams"><select aria-label="FGV2-002.entity.enable_nmea_streams 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-002.entity.enable_nmea_streams 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>核心概括三元组（core_relations，1–3 条）</h3><div class="scroll"><table><thead><tr><th>Key</th><th>三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>r1</code></td><td><div class="triple"><b>NMEA GPS</b> <code>nmea</code> —[<b>reports_fault</b>]→ <b>NMEA GPS 通信反复断开重连</b> <code>nmea_reconnect_fault</code></div><p>NMEA GPS 经 RS232 转 UART 接至 TELEM1 仅输出 1Hz/5Hz GGA 语句时，在 Cube Orange 与 Holybro Pixhawk 6X 上每隔数秒反复断连重连。</p></td><td><pre>{
+  &quot;port&quot;: &quot;TELEM1&quot;,
+  &quot;baudrate&quot;: &quot;115200&quot;,
+  &quot;converter&quot;: &quot;RS232-to-UART&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-002.core.r1"><select aria-label="FGV2-002.core.r1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-002.core.r1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>r2</code></td><td><div class="triple"><b>启用 DTM/HDT 等多类 NMEA 数据流</b> <code>enable_nmea_streams</code> —[<b>mitigates</b>]→ <b>NMEA GPS 通信反复断开重连</b> <code>nmea_reconnect_fault</code></div><p>发帖人确认仅发 GGA 信号不足，在 GPS 接收机启用 DTM、HDT 等其他 NMEA 数据流后解决断连问题。</p></td><td><pre>{
+  &quot;streams&quot;: &quot;DTM, HDT&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-002.core.r2"><select aria-label="FGV2-002.core.r2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-002.core.r2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>可接受备选三元组（acceptable_relations）</h3>
+<div class="scroll"><table><thead><tr><th>Key</th><th>备选三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>a1</code></td><td><div class="triple"><b>Holybro Pixhawk 6X</b> <code>pixhawk_6x</code> —[<b>reports_fault</b>]→ <b>NMEA GPS 通信反复断开重连</b> <code>nmea_reconnect_fault</code></div><p>在 Holybro Pixhawk 6X 上接入仅发 GGA 的 NMEA GPS 同样出现每秒级反复断连现象。</p></td><td><pre>{
+  &quot;port&quot;: &quot;TELEM1&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-002.acceptable.a1"><select aria-label="FGV2-002.acceptable.a1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-002.acceptable.a1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>a2</code></td><td><div class="triple"><b>Holybro Pixhawk 6X</b> <code>pixhawk_6x</code> —[<b>compatible_with</b>]→ <b>NMEA GPS</b> <code>nmea</code></div><p>Holybro Pixhawk 6X 通过 TELEM1 串口使用 NMEA 协议与外置 GPS 通信。</p></td><td><pre>{}</pre></td><td><div class="decision" data-review="FGV2-002.acceptable.a2"><select aria-label="FGV2-002.acceptable.a2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-002.acceptable.a2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>forbidden_relation</code></td><td>将 RS232 转 UART 适配器标为故障原因<br><code>RS232-to-UART -&gt; reports_fault -&gt; nmea_reconnect_fault</code></td><td>发帖人已通过 TTL-USB 读取并直接注入 GGA 验证故障复现，与适配器无关。</td><td><div class="decision" data-review="FGV2-002.exclusion.ex1"><select aria-label="FGV2-002.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-002.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>ex2</code><br><code>boundary</code></td><td>将 115200 波特率或 GPSSTATE=3 建为实体</td><td>串口参数和状态枚举应放入 qualifiers 或摘要中。</td><td><div class="decision" data-review="FGV2-002.exclusion.ex2"><select aria-label="FGV2-002.exclusion.ex2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-002.exclusion.ex2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-002-p497918"><h4>#1 · Simon6468</h4><p class="muted">post_id=497918 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/125574/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hello,
+i have a external GPS source outputting a rs232 signal. Because the Autopilot cant take that i put a rs232 to uart converter inbetween. The GPS source is currently only outputting a GGA signal with 1hz (Just for testing purposes). The problem that is appearing with no matter if is use a cube orange or holybro pixhawk 6x is that the GPS signal is lost again and again after some seconds. Then it reconnects, keeps the GPSSTATE = 3 for 1 or 2 seconds and disconnects again. I already read out the output of the rs232-uart adapter using a ttl-usb adapter but everything looked fine. The uart output of the rs232 adapter is connected to telem1, Baud = 115200.
+I also tried to input NMEA over the USP Adapter straight into the autopilot but the same problem occured (I was just pasting the same GGA data again and again).
+Does anyone know a fix for this problem?
+Thanks in advance
+Simon</pre></article>
+<article class="post" id="FGV2-002-p498107"><h4>#2 · Simon6468</h4><p class="muted">post_id=498107 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/125574/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>turned out the error was just that i didnt send the right data from the gps reciever. I assumed that a 5hz gga signal would be enough in total but I had to enable some other data streams like dtm, hdt ...</pre></article>
+</div></details></section>
+<section id="FGV2-003" class="item" data-decision="extract"><div class="item-head"><div><h2>FGV2-003 · Speedybee f405 wing mini S1/S2 output only</h2><p><b>ardupilot / 125499</b> · <a href="https://discuss.ardupilot.org/t/125499" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 2 帖 / 908 字符 · <span class="badge badge-extract">extract · technical_information</span></p><p class="muted">content_item_id：<code>7ab5859d-6b24-4695-84e7-a24a01e553e8</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-003.item"><select aria-label="FGV2-003.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-003.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>主题讨论 SpeedyBee F405 Wing Mini 飞控仅 S1/S2 有 PWM 输出、S3–S9 无输出，最终确认系错刷 F405 Mini 固件，改刷 SpeedyBee F405 Wing 标准版固件后恢复正常。</p>
+<ul><li>原 v1 样本 FG003（2 帖，908 字符），典型错刷固件导致通道缺失故障与明确修复方案。</li></ul>
+<h3>标准实体（entities）</h3><div class="scroll"><table><thead><tr><th>Key / 规范名</th><th>类型与作用域</th><th>等价别名 / 备注</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><b>SpeedyBee F405 Wing Mini</b><br><code>sbf405_wing_mini</code></td><td><code>product</code><br><code>global</code></td><td>aliases: <code>f405 wing mini</code>, <code>SBF405wing mini</code></td><td><div class="decision" data-review="FGV2-003.entity.sbf405_wing_mini"><select aria-label="FGV2-003.entity.sbf405_wing_mini 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-003.entity.sbf405_wing_mini 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>S3-S9 舵机通道无输出</b><br><code>servo_s3_s9_fault</code></td><td><code>fault</code><br><code>topic</code></td><td>aliases: <code>S3-S9 output failure</code></td><td><div class="decision" data-review="FGV2-003.entity.servo_s3_s9_fault"><select aria-label="FGV2-003.entity.servo_s3_s9_fault 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-003.entity.servo_s3_s9_fault 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>刷写 SpeedyBee F405 Wing 对应固件</b><br><code>correct_wing_firmware</code></td><td><code>method</code><br><code>topic</code></td><td>aliases: <code>use SpeedyBee F405 Wing firmware</code></td><td><div class="decision" data-review="FGV2-003.entity.correct_wing_firmware"><select aria-label="FGV2-003.entity.correct_wing_firmware 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-003.entity.correct_wing_firmware 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>核心概括三元组（core_relations，1–3 条）</h3><div class="scroll"><table><thead><tr><th>Key</th><th>三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>r1</code></td><td><div class="triple"><b>SpeedyBee F405 Wing Mini</b> <code>sbf405_wing_mini</code> —[<b>reports_fault</b>]→ <b>S3-S9 舵机通道无输出</b> <code>servo_s3_s9_fault</code></div><p>SpeedyBee F405 Wing Mini 因错刷另一板型 F405 Mini 固件，导致仅 S1/S2 副翼有输出而 S3–S9 通道接近 0V 无输出。</p></td><td><pre>{
+  &quot;working_channels&quot;: &quot;S1, S2&quot;,
+  &quot;failing_channels&quot;: &quot;S3-S9&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-003.core.r1"><select aria-label="FGV2-003.core.r1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-003.core.r1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>r2</code></td><td><div class="triple"><b>刷写 SpeedyBee F405 Wing 对应固件</b> <code>correct_wing_firmware</code> —[<b>mitigates</b>]→ <b>S3-S9 舵机通道无输出</b> <code>servo_s3_s9_fault</code></div><p>发帖人确认问题为错刷固件，为 SpeedyBee F405 Wing Mini 改刷非 mini 版的 SpeedyBee F405 Wing 固件后故障修复。</p></td><td><pre>{
+  &quot;wrong_target&quot;: &quot;F405 Mini&quot;,
+  &quot;correct_target&quot;: &quot;SpeedyBee F405 Wing&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-003.core.r2"><select aria-label="FGV2-003.core.r2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-003.core.r2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>可接受备选三元组（acceptable_relations）</h3>
+<p class="muted">本主题无额外备选三元组，核心关系已充分概括。</p>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>boundary</code></td><td>将电调(ESC)或舵机标为硬件损坏原因</td><td>原帖已换用舵机测试并切 INAV 验证所有引脚正常，排除硬件损坏。</td><td><div class="decision" data-review="FGV2-003.exclusion.ex1"><select aria-label="FGV2-003.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-003.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>ex2</code><br><code>boundary</code></td><td>将引脚号 S1/S2/S3-S9 或电压 0.250V 建为实体</td><td>通道编号与测得电压属于细节字段，不作为实体节点。</td><td><div class="decision" data-review="FGV2-003.exclusion.ex2"><select aria-label="FGV2-003.exclusion.ex2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-003.exclusion.ex2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-003-p497672"><h4>#1 · stefymtb</h4><p class="muted">post_id=497672 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/125499/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hi,
+
+Spent the whole day trying to figure out why i can&#x27;t get servos from S3 to S9 to work on my f405 wing mini.
+
+Elevons left and right work well on S1 and S2.
+Throttle on S3 doesn&#x27;t work.
+I moved it to the following Sx but nothing changed.
+I tried with servo also, thinking esc was the problem.
+
+
+Than I checked the voltage (about 0.250V on S1/2 between ground and signal) on the pins from S3 following. It is close to 0V
+
+
+Arming, disarming doesn&#x27;t change the situation.
+
+
+Switched to inav and all pins are working, so it is not a board&#x27;s problem.
+
+
+On speedybee F405wing (not mini) everything works good, with same parameter about intrested servos output.
+
+I am sure the solution is in front of my eyes but i can not see it.
+
+Thank you,
+Stefano</pre></article>
+<article class="post" id="FGV2-003-p498271"><h4>#2 · stefymtb</h4><p class="muted">post_id=498271 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/125499/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>FIXED
+
+Problem was wrong firmware.
+
+Correct firmware for SBF405wing mini is the one for the same board but not mini version.
+
+F405 Mini refers to another board.</pre></article>
+</div></details></section>
+<section id="FGV2-004" class="item" data-decision="extract"><div class="item-head"><div><h2>FGV2-004 · Is it possible to use FrSky F-bus on ardupilot platforms</h2><p><b>ardupilot / 93416</b> · <a href="https://discuss.ardupilot.org/t/93416" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 6 帖 / 733 字符 · <span class="badge badge-extract">extract · technical_information</span></p><p class="muted">content_item_id：<code>49618c29-b0aa-462e-b34c-e8026791f54f</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-004.item"><select aria-label="FGV2-004.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-004.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>主题探讨 ArduPlane 与 Matek H743 飞控对 FrSky F-Bus、F-Port、S-Port 协议的支持与通信情况，明确当前 F-Bus 无法通信而 F-Port/S-Port 可用。</p>
+<ul><li>原 v1 样本 FG004（6 帖，733 字符）。关键边界：全帖无人确认 F-Bus 可工作，不能将提问写成肯定支持。</li></ul>
+<h3>标准实体（entities）</h3><div class="scroll"><table><thead><tr><th>Key / 规范名</th><th>类型与作用域</th><th>等价别名 / 备注</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><b>Matek H743</b><br><code>matek_h743</code></td><td><code>product</code><br><code>global</code></td><td>aliases: <code>Matek H743</code></td><td><div class="decision" data-review="FGV2-004.entity.matek_h743"><select aria-label="FGV2-004.entity.matek_h743 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-004.entity.matek_h743 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>FrSky F-Port</b><br><code>frsky_fport</code></td><td><code>protocol</code><br><code>global</code></td><td>aliases: <code>F-Port</code>, <code>Fport</code>, <code>ACCST Fport</code></td><td><div class="decision" data-review="FGV2-004.entity.frsky_fport"><select aria-label="FGV2-004.entity.frsky_fport 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-004.entity.frsky_fport 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>FrSky S-Port</b><br><code>frsky_sport</code></td><td><code>protocol</code><br><code>global</code></td><td>aliases: <code>S-Port</code>, <code>s-port</code></td><td><div class="decision" data-review="FGV2-004.entity.frsky_sport"><select aria-label="FGV2-004.entity.frsky_sport 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-004.entity.frsky_sport 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>FrSky F-Bus 通信无法建立</b><br><code>fbus_comm_fault</code></td><td><code>fault</code><br><code>topic</code></td><td>aliases: <code>cannot get F-Bus talking</code></td><td><div class="decision" data-review="FGV2-004.entity.fbus_comm_fault"><select aria-label="FGV2-004.entity.fbus_comm_fault 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-004.entity.fbus_comm_fault 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>核心概括三元组（core_relations，1–3 条）</h3><div class="scroll"><table><thead><tr><th>Key</th><th>三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>r1</code></td><td><div class="triple"><b>Matek H743</b> <code>matek_h743</code> —[<b>reports_fault</b>]→ <b>FrSky F-Bus 通信无法建立</b> <code>fbus_comm_fault</code></div><p>发帖人在 Matek H743 飞控与 ArduPlane 平台上无法建立 FrSky F-Bus 协议通信。</p></td><td><pre>{
+  &quot;firmware&quot;: &quot;ArduPlane&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-004.core.r1"><select aria-label="FGV2-004.core.r1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-004.core.r1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>可接受备选三元组（acceptable_relations）</h3>
+<div class="scroll"><table><thead><tr><th>Key</th><th>备选三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>a1</code></td><td><div class="triple"><b>Matek H743</b> <code>matek_h743</code> —[<b>compatible_with</b>]→ <b>FrSky F-Port</b> <code>frsky_fport</code></div><p>Matek H743 飞控在 ArduPlane 下可正常配合 FrSky F-Port 协议使用。</p></td><td><pre>{}</pre></td><td><div class="decision" data-review="FGV2-004.acceptable.a1"><select aria-label="FGV2-004.acceptable.a1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-004.acceptable.a1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>a2</code></td><td><div class="triple"><b>Matek H743</b> <code>matek_h743</code> —[<b>compatible_with</b>]→ <b>FrSky S-Port</b> <code>frsky_sport</code></div><p>Matek H743 飞控可正常配合 FrSky S-Port 协议通信。</p></td><td><pre>{}</pre></td><td><div class="decision" data-review="FGV2-004.acceptable.a2"><select aria-label="FGV2-004.acceptable.a2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-004.acceptable.a2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>forbidden_relation</code></td><td>将询问语句标为兼容或支持 F-Bus<br><code>ArduPlane -&gt; compatible_with -&gt; FrSky F-Bus</code></td><td>标题是提问能否使用且楼主实测失败，禁止抽取 ArduPlane/Matek H743 supports/compatible_with FrSky F-Bus。</td><td><div class="decision" data-review="FGV2-004.exclusion.ex1"><select aria-label="FGV2-004.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-004.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-004-p381970"><h4>#1 · MartyMcFly</h4><p class="muted">post_id=381970 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/93416/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hi is it possible to use the Frsky F-bus with arduplane,I cannot get it talking with my Matek H743 can get F-port ant s-port talking many thanks in advance</pre></article>
+<article class="post" id="FGV2-004-p381978"><h4>#2 · dkemxr</h4><p class="muted">post_id=381978 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/93416/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>ACCST, ACCESS, Sport, Fport,Fport2, S2F.port2.0, Fbus, lions and tigers and bears Oh my! :grinning:</pre></article>
+<article class="post" id="FGV2-004-p381979"><h4>#3 · MartyMcFly</h4><p class="muted">post_id=381979 · reply_to=2 · accepted=False · <a href="https://discuss.ardupilot.org/t/93416/3" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I need to revisit again,but not sure if the zoo has a place for a silly monkey like me but will give it a good try again maybe I had wrong baud and thank you Dave.</pre></article>
+<article class="post" id="FGV2-004-p381980"><h4>#4 · dkemxr</h4><p class="muted">post_id=381980 · reply_to=3 · accepted=False · <a href="https://discuss.ardupilot.org/t/93416/4" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Sorry I can&#x27;t help Marty. My remaining Frsky gear is frozen at ACCST Fport!</pre></article>
+<article class="post" id="FGV2-004-p381981"><h4>#5 · MartyMcFly</h4><p class="muted">post_id=381981 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/93416/5" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I have tried different stuff will try again after awee rest</pre></article>
+<article class="post" id="FGV2-004-p498428"><h4>#6 · ChrisK11127</h4><p class="muted">post_id=498428 · reply_to=5 · accepted=False · <a href="https://discuss.ardupilot.org/t/93416/6" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>[quote=&quot;dkemxr, post:4, topic:93416&quot;]
+Marty
+[/quote]
+
+Marty, have you got any further with this topic? I am using a TD-MX receiver and a Matek H743 and would also like to use F-Port.</pre></article>
+</div></details></section>
+<section id="FGV2-005" class="item" data-decision="extract"><div class="item-head"><div><h2>FGV2-005 · Speedy Bee F405 UART6 Connector</h2><p><b>ardupilot / 125637</b> · <a href="https://discuss.ardupilot.org/t/125637" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 8 帖 / 1520 字符 · <span class="badge badge-extract">extract · technical_information</span></p><p class="muted">content_item_id：<code>25fbd72a-7af7-4ffb-8ab5-b46b5cb42e09</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-005.item"><select aria-label="FGV2-005.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-005.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>主题讨论 SpeedyBee F405 Wing 顶部 UART6 焊盘外接第二路 GPS 无 5V 且不通信的问题，说明 TX6/RX6 默认被无线调参板占用需改无线板背面 UART6 跳线。</p>
+<ul><li>原 v1 样本 FG005（8 帖，1,520 字符）。注意 #8 楼主虽短接跳线但称仍不工作（原因未知），不可写成已解决。</li></ul>
+<h3>标准实体（entities）</h3><div class="scroll"><table><thead><tr><th>Key / 规范名</th><th>类型与作用域</th><th>等价别名 / 备注</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><b>SpeedyBee F405 Wing</b><br><code>sbf405_wing</code></td><td><code>product</code><br><code>global</code></td><td>aliases: <code>SpeedyBee F405 Wing APP</code></td><td><div class="decision" data-review="FGV2-005.entity.sbf405_wing"><select aria-label="FGV2-005.entity.sbf405_wing 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-005.entity.sbf405_wing 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>UART6 焊盘外接无输出/不工作</b><br><code>uart6_pad_fault</code></td><td><code>fault</code><br><code>topic</code></td><td>aliases: <code>UART6 no 5V / not working</code></td><td><div class="decision" data-review="FGV2-005.entity.uart6_pad_fault"><select aria-label="FGV2-005.entity.uart6_pad_fault 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-005.entity.uart6_pad_fault 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>改动无线板背面 UART6 跳线切换串口</b><br><code>uart6_jumper_method</code></td><td><code>method</code><br><code>topic</code></td><td>aliases: <code>move UART6 jumper</code></td><td><div class="decision" data-review="FGV2-005.entity.uart6_jumper_method"><select aria-label="FGV2-005.entity.uart6_jumper_method 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-005.entity.uart6_jumper_method 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>核心概括三元组（core_relations，1–3 条）</h3><div class="scroll"><table><thead><tr><th>Key</th><th>三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>r1</code></td><td><div class="triple"><b>SpeedyBee F405 Wing</b> <code>sbf405_wing</code> —[<b>reports_fault</b>]→ <b>UART6 焊盘外接无输出/不工作</b> <code>uart6_pad_fault</code></div><p>用户在 SpeedyBee F405 Wing 顶部 UART6 焊盘连接第二路 GPS 时测不到 5V，且在短接 UART6 跳线后仍未正常工作。</p></td><td><pre>{
+  &quot;port&quot;: &quot;TX6/RX6&quot;,
+  &quot;intended_device&quot;: &quot;second GPS&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-005.core.r1"><select aria-label="FGV2-005.core.r1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-005.core.r1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>r2</code></td><td><div class="triple"><b>改动无线板背面 UART6 跳线切换串口</b> <code>uart6_jumper_method</code> —[<b>mitigates</b>]→ <b>UART6 焊盘外接无输出/不工作</b> <code>uart6_pad_fault</code></div><p>回帖依据官方手册指出 TX6/RX6 默认由无线板占用，需调整无线板背面的 UART6 跳线才能将信号切至顶部焊盘。</p></td><td><pre>{
+  &quot;note&quot;: &quot;发帖人尝试桥接后仍未解决&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-005.core.r2"><select aria-label="FGV2-005.core.r2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-005.core.r2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>可接受备选三元组（acceptable_relations）</h3>
+<div class="scroll"><table><thead><tr><th>Key</th><th>备选三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>a1</code></td><td><div class="triple"><b>改动无线板背面 UART6 跳线切换串口</b> <code>uart6_jumper_method</code> —[<b>applied_to</b>]→ <b>SpeedyBee F405 Wing</b> <code>sbf405_wing</code></div><p>针对 SpeedyBee F405 Wing，通过无线板背面跳线把被占用的 UART6 切换到顶部焊盘。</p></td><td><pre>{}</pre></td><td><div class="decision" data-review="FGV2-005.acceptable.a1"><select aria-label="FGV2-005.acceptable.a1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-005.acceptable.a1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>boundary</code></td><td>断言跳线改动已最终修复该案例故障</td><td>第 8 楼作者明确表示桥接跳线后依然不工作，summary 不可夸大为已彻底解决。</td><td><div class="decision" data-review="FGV2-005.exclusion.ex1"><select aria-label="FGV2-005.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-005.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>ex2</code><br><code>boundary</code></td><td>将 UART3 / UART6 / 5V 单独建为全局实体</td><td>端口编号和电源电压属于接口条件，放在 qualifiers 中即可。</td><td><div class="decision" data-review="FGV2-005.exclusion.ex2"><select aria-label="FGV2-005.exclusion.ex2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-005.exclusion.ex2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-005-p498182"><h4>#1 · jiri-otoupal</h4><p class="muted">post_id=498182 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/125637/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Im trying to connect uart6 to the top of the board on speedy bee f405 wing but 5V is not there and not sure if tx6 rx6 also, there is some very vague note about tx6 and rx6 but I dont understand what they mean and there is nearly no documentation.&#32;
+
+Does somebody have any experience with that ?</pre></article>
+<article class="post" id="FGV2-005-p498236"><h4>#2 · Target0815</h4><p class="muted">post_id=498236 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/125637/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>TX6/RX6 is normally used by the wireless board. If you want to use the connections yourself via the solder pads on the top, you have to move the UART6 jumper on the back of the wireless board.
+
+This is IMHO well described in the manual: https://store-fhxxhuiq8q.mybigcommerce.com/product_images/img_SpeedyBee_F405_WING_APP/SpeedyBee_F405_WING_APP_Manual_V1.1-EN.pdf</pre></article>
+<article class="post" id="FGV2-005-p498265"><h4>#3 · jiri-otoupal</h4><p class="muted">post_id=498265 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/125637/3" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Thank you but im just not that experienced with this could you please explain it to like a dumb person😅 sorry</pre></article>
+<article class="post" id="FGV2-005-p498350"><h4>#5 · Target0815</h4><p class="muted">post_id=498350 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/125637/5" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>What do you want to connect to TX6/RX6?</pre></article>
+<article class="post" id="FGV2-005-p498451"><h4>#6 · Yuri_Rage</h4><p class="muted">post_id=498451 · reply_to=5 · accepted=False · <a href="https://discuss.ardupilot.org/t/125637/6" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Guessing it’s related to this:
+
+https://discuss.ardupilot.org/t/gps-on-uart-2-one-way-gps/125635/8
+
+And UART6 looks like a great place to connect the GPS, along with UART2, which does indeed expose both TX and RX on the GH connector.
+
+So I don’t know why I pinned up a bunch of hardware last night to test a weird config (that works).</pre></article>
+<article class="post" id="FGV2-005-p498476"><h4>#7 · Target0815</h4><p class="muted">post_id=498476 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/125637/7" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>The SpeedyBee F405 Wing has an extra GPS port (TX3/RX3). Why doesn&#x27;t Jiri connect the GPS where it is intended?&#32;
+
+Implementing any special configurations without being familiar with the matter can only go wrong ...</pre></article>
+<article class="post" id="FGV2-005-p498483"><h4>#8 · jiri-otoupal</h4><p class="muted">post_id=498483 · reply_to=6 · accepted=False · <a href="https://discuss.ardupilot.org/t/125637/8" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I bridged the jumper for uart6 but it does not work Idk why, what is gh connector and where it&#x27;s exposed?</pre></article>
+<article class="post" id="FGV2-005-p498484"><h4>#9 · jiri-otoupal</h4><p class="muted">post_id=498484 · reply_to=7 · accepted=False · <a href="https://discuss.ardupilot.org/t/125637/9" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>because I have gps already on uart3 and want additional gps</pre></article>
+</div></details></section>
+<section id="FGV2-006" class="item" data-decision="extract"><div class="item-head"><div><h2>FGV2-006 · OFFBOARD Mode Rejected in Motion Capture</h2><p><b>px4 / 24376</b> · <a href="https://discuss.px4.io/t/24376" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 2 帖 / 1154 字符 · <span class="badge badge-extract">extract · technical_information</span></p><p class="muted">content_item_id：<code>410deb26-9edf-43fb-9343-0002d6a08ee2</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-006.item"><select aria-label="FGV2-006.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-006.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>主题讨论在 Optitrack 动捕室内使用 MAVSDK Python 向 PX4 发送视觉位姿与设定点时切入 OFFBOARD 模式被拒绝（CRITICAL REJECT OFFBOARD）的故障现象。</p>
+<ul><li>原 v1 样本 FG006（2 帖，1,154 字符）。第 2 楼仅为其他用户的 LPE/Vicon 尝试，未给出已验证方案。</li></ul>
+<h3>标准实体（entities）</h3><div class="scroll"><table><thead><tr><th>Key / 规范名</th><th>类型与作用域</th><th>等价别名 / 备注</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><b>PX4</b><br><code>px4</code></td><td><code>software</code><br><code>global</code></td><td>aliases: <code>PX4 Autopilot</code></td><td><div class="decision" data-review="FGV2-006.entity.px4"><select aria-label="FGV2-006.entity.px4 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-006.entity.px4 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>Optitrack</b><br><code>optitrack</code></td><td><code>product</code><br><code>global</code></td><td>aliases: <code>Optitrack mocap</code></td><td><div class="decision" data-review="FGV2-006.entity.optitrack"><select aria-label="FGV2-006.entity.optitrack 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-006.entity.optitrack 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>动捕环境下切换 OFFBOARD 模式被拒绝</b><br><code>offboard_reject_fault</code></td><td><code>fault</code><br><code>topic</code></td><td>aliases: <code>CRITICAL REJECT OFFBOARD</code></td><td><div class="decision" data-review="FGV2-006.entity.offboard_reject_fault"><select aria-label="FGV2-006.entity.offboard_reject_fault 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-006.entity.offboard_reject_fault 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>核心概括三元组（core_relations，1–3 条）</h3><div class="scroll"><table><thead><tr><th>Key</th><th>三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>r1</code></td><td><div class="triple"><b>PX4</b> <code>px4</code> —[<b>reports_fault</b>]→ <b>动捕环境下切换 OFFBOARD 模式被拒绝</b> <code>offboard_reject_fault</code></div><p>在 Optitrack 动捕房内以 &gt;2Hz 发送位置与速度设定点后通过遥控器切入 OFFBOARD 模式时，PX4 报错 CRITICAL REJECT OFFBOARD 并自动退回 ALTCTL。</p></td><td><pre>{
+  &quot;fallback_mode&quot;: &quot;ALTCTL&quot;,
+  &quot;mocap&quot;: &quot;Optitrack&quot;,
+  &quot;setpoint_rate&quot;: &quot;&gt;2Hz&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-006.core.r1"><select aria-label="FGV2-006.core.r1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-006.core.r1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>可接受备选三元组（acceptable_relations）</h3>
+<div class="scroll"><table><thead><tr><th>Key</th><th>备选三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>a1</code></td><td><div class="triple"><b>PX4</b> <code>px4</code> —[<b>compatible_with</b>]→ <b>Optitrack</b> <code>optitrack</code></div><p>PX4 结合 Optitrack 动捕系统的外部视觉定位（VisionPositionEstimate）进行室内控制。</p></td><td><pre>{}</pre></td><td><div class="decision" data-review="FGV2-006.acceptable.a1"><select aria-label="FGV2-006.acceptable.a1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-006.acceptable.a1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>forbidden_relation</code></td><td>将第 2 楼用户自行尝试切换 EKF2 标为已解决本故障的 mitigates<br><code>EKF2 -&gt; mitigates -&gt; offboard_reject_fault</code></td><td>第 2 楼回复只是描述自身 LPE+Vicon 类似经历并正在尝试切换 EKF2，并非针对楼主问题的有效方案。</td><td><div class="decision" data-review="FGV2-006.exclusion.ex1"><select aria-label="FGV2-006.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-006.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>ex2</code><br><code>boundary</code></td><td>将 OFFBOARD / ALTCTL / VisionPositionEstimate 建为实体</td><td>飞行模式名与 MAVSDK 消息名不作为独立实体。</td><td><div class="decision" data-review="FGV2-006.exclusion.ex2"><select aria-label="FGV2-006.exclusion.ex2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-006.exclusion.ex2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-006-p54946"><h4>#1 · ajordan5</h4><p class="muted">post_id=54946 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/24376/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hi there,
+
+I am having a problem switching to offboard mode while flying my multi-rotor in an Optitrack mocap room.
+
+I&#x27;m currently using the MAVSDK Python API. I&#x27;ve looked at the requirements for offboard mode and feel that I am meeting them, but I&#x27;m new to this and realize I may be missing something.
+
+I use mocap.set_vision_position_estimate() to send PX4 my mocap position with a VisionPositionEstimate msg, and I am sending waypoints with a feedforward velocity through offboard.set_position_velocity_ned() via a PositionNedYaw msg and VelocityNedYaw msg.
+
+I have verified that the waypoints are being sent &gt;2Hz and that the vision estimate is accurate and being published.
+
+When I take-off manually, then use my RC to switch to offboard I get the following error message:
+&quot;CRITICAL REJECT OFFBOARD&quot;
+
+The mode is then automatically switched to ALTCTL.
+
+No further info is given on this error in QGC. Is there something I may be missing here?
+
+Thank you for any help you can give me!!</pre></article>
+<article class="post" id="FGV2-006-p55023"><h4>#2 · Leo1</h4><p class="muted">post_id=55023 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/24376/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hello
+-- I met similar issue, the I have LPE + Vicon, can get data fused, but rejected switch to position mode, Im trying to switch to EKF2 using vision_pose/pose msg</pre></article>
+</div></details></section>
+<section id="FGV2-007" class="item" data-decision="extract"><div class="item-head"><div><h2>FGV2-007 · QGC on Android slows down during survey mission</h2><p><b>px4 / 24518</b> · <a href="https://discuss.px4.io/t/24518" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 2 帖 / 765 字符 · <span class="badge badge-extract">extract · technical_information</span></p><p class="muted">content_item_id：<code>12e2e32b-12e7-4456-b18a-30875b7c8af5</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-007.item"><select aria-label="FGV2-007.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-007.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>主题记录运行于 SIYI MK15 的 Android 版 QGroundControl 在执行测绘航线任务 4–6 分钟后因地图相机图标累积而界面卡顿与图传掉帧的问题。</p>
+<ul><li>原 v1 样本 FG007（2 帖，765 字符）。虽发在 PX4 论坛，但飞控实际运行 ArduPilot 4.07（不可仅凭站点名误判为 PX4）。</li></ul>
+<h3>标准实体（entities）</h3><div class="scroll"><table><thead><tr><th>Key / 规范名</th><th>类型与作用域</th><th>等价别名 / 备注</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><b>QGroundControl</b><br><code>qgc</code></td><td><code>software</code><br><code>global</code></td><td>aliases: <code>QGC</code></td><td><div class="decision" data-review="FGV2-007.entity.qgc"><select aria-label="FGV2-007.entity.qgc 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-007.entity.qgc 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>测绘任务中 Android 端 QGC 卡顿及图传掉帧</b><br><code>qgc_survey_slowdown</code></td><td><code>fault</code><br><code>topic</code></td><td>aliases: <code>QGC slows down during survey</code></td><td><div class="decision" data-review="FGV2-007.entity.qgc_survey_slowdown"><select aria-label="FGV2-007.entity.qgc_survey_slowdown 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-007.entity.qgc_survey_slowdown 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>核心概括三元组（core_relations，1–3 条）</h3><div class="scroll"><table><thead><tr><th>Key</th><th>三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>r1</code></td><td><div class="triple"><b>QGroundControl</b> <code>qgc</code> —[<b>reports_fault</b>]→ <b>测绘任务中 Android 端 QGC 卡顿及图传掉帧</b> <code>qgc_survey_slowdown</code></div><p>运行在 SIYI MK15 上的 Android 版 QGroundControl 在执行测绘拍照航线 4–6 分钟后因地图生成大量相机图标而持续变慢且图传卡顿（纯手动飞行 30 分钟以上正常）。</p></td><td><pre>{
+  &quot;os&quot;: &quot;Android&quot;,
+  &quot;firmware&quot;: &quot;ArduPilot 4.07&quot;,
+  &quot;trigger&quot;: &quot;camera symbols in survey&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-007.core.r1"><select aria-label="FGV2-007.core.r1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-007.core.r1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>可接受备选三元组（acceptable_relations）</h3>
+<p class="muted">本主题无额外备选三元组，核心关系已充分概括。</p>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>boundary</code></td><td>因发帖在 PX4 论坛而写成 PX4 固件故障</td><td>第 1 楼明确写了 ardupilot 4.07。</td><td><div class="decision" data-review="FGV2-007.exclusion.ex1"><select aria-label="FGV2-007.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-007.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-007-p55143"><h4>#1 · Christian81</h4><p class="muted">post_id=55143 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/24518/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hello,
+
+I have a small problem using the latest Android Version of QGC on a Siyi MK15 controller. Everything works fine during manual flight. But as soon as I upload a survey waypoint route, the App gets slow after 4-6min of flight time, video stream gets choppy and gets worse over time.
+
+I can fly manually for 30min or longer, witouth any problems in the app.
+
+The system is a pixhawk orange cube with ardupilot 4.07.
+
+I would appreciate any help.</pre></article>
+<article class="post" id="FGV2-007-p55202"><h4>#2 · Christian81</h4><p class="muted">post_id=55202 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/24518/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Okay, we found the problem, when flying in survey and the camera takes pictures, it generates the little camera symbol on the map. It seems, when there are to many of them, it slows down on the MK15.&#32;
+
+Is there a way to remove this, so it does not generate this symbol? Because it is something we don´t really need.</pre></article>
+</div></details></section>
+<section id="FGV2-008" class="item" data-decision="extract"><div class="item-head"><div><h2>FGV2-008 · Adding a new SPI sensor</h2><p><b>px4 / 10176</b> · <a href="https://discuss.px4.io/t/10176" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 6 帖 / 2501 字符 · <span class="badge badge-extract">extract · technical_information</span></p><p class="muted">content_item_id：<code>3bb1f7ff-50fd-4114-9837-74ff78da9cc3</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-008.item"><select aria-label="FGV2-008.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-008.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>主题讨论如何在 PX4 FMUv5（Pixhawk 4）中通过 rc.board_sensors 与 multicopter.cmake 添加外置 MPU9250 SPI 传感器，并由核心开发者确认 -S 参数对应的外部总线为 SPI5 EXTERNAL1。</p>
+<ul><li>原 v1 样本 FG008（6 帖，2,501 字符）。第 6 楼是另一用户插楼询问空速计驱动文档，非主主题核心。</li></ul>
+<h3>标准实体（entities）</h3><div class="scroll"><table><thead><tr><th>Key / 规范名</th><th>类型与作用域</th><th>等价别名 / 备注</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><b>PX4</b><br><code>px4</code></td><td><code>software</code><br><code>global</code></td><td>aliases: <code>PX4 Autopilot</code></td><td><div class="decision" data-review="FGV2-008.entity.px4"><select aria-label="FGV2-008.entity.px4 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-008.entity.px4 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>在 rc.board_sensors 与 SPI5 EXTERNAL1 启用外置 IMU</b><br><code>spi_sensor_config</code></td><td><code>method</code><br><code>topic</code></td><td><span class='muted'>无</span></td><td><div class="decision" data-review="FGV2-008.entity.spi_sensor_config"><select aria-label="FGV2-008.entity.spi_sensor_config 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-008.entity.spi_sensor_config 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>核心概括三元组（core_relations，1–3 条）</h3><div class="scroll"><table><thead><tr><th>Key</th><th>三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>r2</code></td><td><div class="triple"><b>在 rc.board_sensors 与 SPI5 EXTERNAL1 启用外置 IMU</b> <code>spi_sensor_config</code> —[<b>applied_to</b>]→ <b>PX4</b> <code>px4</code></div><p>PX4 固件支持在 boards/px4/fmu-v5/init/rc.board_sensors 与 multicopter.cmake 中配置并加载外置 MPU9250 SPI 驱动（-S 对应 SPI5 EXTERNAL1）。</p></td><td><pre>{
+  &quot;files&quot;: &quot;rc.board_sensors, multicopter.cmake, board_config.h&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-008.core.r2"><select aria-label="FGV2-008.core.r2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-008.core.r2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>可接受备选三元组（acceptable_relations）</h3>
+<p class="muted">本主题无额外备选三元组，核心关系已充分概括。</p>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>boundary</code></td><td>将第 6 楼插楼的空速计驱动提问抽为核心三元组</td><td>第 6 楼 N_J 为无关话题搭车提问，不属于本主题核心。</td><td><div class="decision" data-review="FGV2-008.exclusion.ex1"><select aria-label="FGV2-008.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-008.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>ex2</code><br><code>boundary</code></td><td>将 -R 8、-S 或文件名单独建为实体</td><td>启动标志与文件路径不作为独立图谱实体。</td><td><div class="decision" data-review="FGV2-008.exclusion.ex2"><select aria-label="FGV2-008.exclusion.ex2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-008.exclusion.ex2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-008-p25360"><h4>#1 · mg169706</h4><p class="muted">post_id=25360 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/10176/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hello everyone,
+
+I&#x27;m trying to understand how to add a new SPI sensor to my PX4 UAV running fmu-v5. Its an mpu9250, so all the drivers are already present. I just need to tell the system about the device and where to find it. I can then use it&#x27;s data in my (yet to be written) custom code.
+
+I can&#x27;t find much information about adding a new SPI device. I think I just need to add a line to rc.board_sensors in /.../boards/px4/fmu-v5/init. E.g. For one of the internal IMU sensors the file states:
+
+    # Internal SPI bus ICM-20602
+    mpu6000 -R 8 -s -T 20602 start
+
+I&#x27;m guessing I can do something similar for my IMU, but I can&#x27;t find the documentation that defines these switches. I assume they set things like the SPI bus number, CS, etc??
+
+Grateful for any help. This feels like it should be simple, but I can&#x27;t find the information I need.
+
+Thanks.</pre></article>
+<article class="post" id="FGV2-008-p25393"><h4>#2 · JulianOes</h4><p class="muted">post_id=25393 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/10176/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hi there,
+
+Have you seen the board config where the buses are defined?
+
+https://github.com/PX4/Firmware/blob/master/boards/px4/fmu-v5/src/board_config.h
+
+However, I&#x27;m not sure if that&#x27;s required or if you just need to specify the bus using `-b X`?</pre></article>
+<article class="post" id="FGV2-008-p26563"><h4>#3 · mg169706</h4><p class="muted">post_id=26563 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/10176/3" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Thanks for the suggestion Julian.&#32;
+
+I should have defined my environment in the first post: fmu-v5 for PX4.
+
+I added &#x27;mpu92500 -R 8 -S start&#x27; to rc.board_sensors as that seems to be the file that  controls sensor activation. (I don&#x27;t know if 8 for the rotation is correct, but don&#x27;t care right now. I just want to see data flowing.) I also added imu/mpu9250 to the DRIVERS section in multicopter.cmake to actually load the packaged driver for my sensor with the build.&#32;
+
+There are still a few dots I&#x27;m trying to join up, like how do I know which SPI bus this device gets assigned too? The &#x27;-S&#x27; is just a switch that says use the external SPI bus. Which one is that, 5 or 6?&#32;
+
+I was kinda hoping I could just load the driver and add the start commend into the board_sensors file and boom. Nope! (sigh...)
+
+Anyone have any pointers?</pre></article>
+<article class="post" id="FGV2-008-p26594"><h4>#4 · JulianOes</h4><p class="muted">post_id=26594 · reply_to=3 · accepted=False · <a href="https://discuss.px4.io/t/10176/4" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I see there are two external SPI buses:
+
+https://github.com/PX4/Firmware/blob/c50c44cc582956aefd32e39a6c7a5210ba4e1585/boards/px4/fmu-v5/src/board_config.h#L107-L108
+
+I looked at the Pixhawk 4 resources everywhere and could not actually figure out which external SPI port is the one broken out through the connector and case.
+
+@david_s5 do you know?</pre></article>
+<article class="post" id="FGV2-008-p26606"><h4>#5 · david_s5</h4><p class="muted">post_id=26606 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/10176/5" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>@JulianOes It is SPI5 EXTERNAL1</pre></article>
+<article class="post" id="FGV2-008-p55183"><h4>#6 · N_J</h4><p class="muted">post_id=55183 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/10176/6" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hi I am trying to add a new SPI airspeed sensor onto PX4, i dont have a driver for the same. Is there any documents i can refer for making driver for SPI air speed sensors.?&#32;
+Thanks in advance</pre></article>
+</div></details></section>
+<section id="FGV2-009" class="item" data-decision="extract"><div class="item-head"><div><h2>FGV2-009 · Start offboard mode in flight</h2><p><b>px4 / 24064</b> · <a href="https://discuss.px4.io/t/24064" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 3 帖 / 1000 字符 · <span class="badge badge-extract">extract · technical_information</span></p><p class="muted">content_item_id：<code>f0e05e6d-c054-4ae7-a752-12c90623c30d</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-009.item"><select aria-label="FGV2-009.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-009.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>主题解决 MAVSDK Python 在空中切入 PX4 OFFBOARD 模式时因 PositionNedYaw 初始设定点导致无人机向侧下方剧烈偏移的问题，发帖人实测改用零速度 VelocityNedYaw 两次发送即可平滑切换。</p>
+<ul><li>原 v1 样本 FG009（3 帖，1,000 字符），含已采纳自证解决方案。</li></ul>
+<h3>标准实体（entities）</h3><div class="scroll"><table><thead><tr><th>Key / 规范名</th><th>类型与作用域</th><th>等价别名 / 备注</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><b>MAVSDK Python</b><br><code>mavsdk_python</code></td><td><code>software</code><br><code>global</code></td><td>aliases: <code>MAVSDK/Python</code></td><td><div class="decision" data-review="FGV2-009.entity.mavsdk_python"><select aria-label="FGV2-009.entity.mavsdk_python 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-009.entity.mavsdk_python 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>空中切入 OFFBOARD 模式发生侧下方剧烈偏移</b><br><code>offboard_jump_fault</code></td><td><code>fault</code><br><code>topic</code></td><td>aliases: <code>strong movement when activating offboard</code></td><td><div class="decision" data-review="FGV2-009.entity.offboard_jump_fault"><select aria-label="FGV2-009.entity.offboard_jump_fault 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-009.entity.offboard_jump_fault 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>切入前间隔发送两次零速度 VelocityNedYaw 设定点</b><br><code>velocity_zero_setpoint</code></td><td><code>method</code><br><code>topic</code></td><td>aliases: <code>VelocityNedYaw(0.0, 0.0, 0.0, yaw)</code></td><td><div class="decision" data-review="FGV2-009.entity.velocity_zero_setpoint"><select aria-label="FGV2-009.entity.velocity_zero_setpoint 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-009.entity.velocity_zero_setpoint 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>核心概括三元组（core_relations，1–3 条）</h3><div class="scroll"><table><thead><tr><th>Key</th><th>三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>r1</code></td><td><div class="triple"><b>MAVSDK Python</b> <code>mavsdk_python</code> —[<b>reports_fault</b>]→ <b>空中切入 OFFBOARD 模式发生侧下方剧烈偏移</b> <code>offboard_jump_fault</code></div><p>使用 MAVSDK Python 在实机飞行中先发送 PositionNedYaw 再切入 OFFBOARD 模式时，无人机会向侧下方剧烈偏移数米（仿真器中正常）。</p></td><td><pre>{
+  &quot;initial_setpoint&quot;: &quot;PositionNedYaw&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-009.core.r1"><select aria-label="FGV2-009.core.r1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-009.core.r1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>r2</code></td><td><div class="triple"><b>切入前间隔发送两次零速度 VelocityNedYaw 设定点</b> <code>velocity_zero_setpoint</code> —[<b>mitigates</b>]→ <b>空中切入 OFFBOARD 模式发生侧下方剧烈偏移</b> <code>offboard_jump_fault</code></div><p>发帖人已采纳确认：改在切入前发送零速度设定点 VelocityNedYaw(0.0, 0.0, 0.0, yaw)，并间隔 1 秒连续调用两次可实现空中平滑切入 OFFBOARD。</p></td><td><pre>{
+  &quot;wait&quot;: &quot;1s&quot;,
+  &quot;calls&quot;: &quot;2&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-009.core.r2"><select aria-label="FGV2-009.core.r2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-009.core.r2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>可接受备选三元组（acceptable_relations）</h3>
+<p class="muted">本主题无额外备选三元组，核心关系已充分概括。</p>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>boundary</code></td><td>将函数参数 (0.0, 0.0, 0.0, yaw) 建为实体</td><td>调用参数数值应放到 summary/qualifiers，不建实体。</td><td><div class="decision" data-review="FGV2-009.exclusion.ex1"><select aria-label="FGV2-009.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-009.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-009-p54489"><h4>#1 · Olaf_Wessler</h4><p class="muted">post_id=54489 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/24064/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hi,
+
+I am using MAVSDK/Python to start the offboard mode in flight after the drone has arrived at some destination point.
+When activating offboard mode, the drone makes a strong movement a couple of meters sidewards and down, like if its trying to correct its position.
+
+I set a first setpoint before I enable offboard mode:
+
+myPosition=PositionNedYaw(0.00, 0.00, alt, yaw)
+
+with alt and yaw being the current altitude and yaw as set in the&#32;
+drone.action.goto_location() command before.
+
+then call
+
+await drone.offboard.set_position_ned(myPosition)
+
+this is where the drone moves at full pace a couple of meters sidewards and down. From there on, I can make regular offboard moves with no problems.
+
+All works fine in the simulator.
+
+Thanks for advice..</pre></article>
+<article class="post" id="FGV2-009-p54707"><h4>#2 · libreto</h4><p class="muted">post_id=54707 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/24064/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I also have the same case. Did you solve your problem?</pre></article>
+<article class="post" id="FGV2-009-p55146"><h4>#4 · Olaf_Wessler</h4><p class="muted">post_id=55146 · reply_to=3 · accepted=True · <a href="https://discuss.px4.io/t/24064/4" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I changed to VelocityNedYaw(0.0, 0.0, 0.0, yaw). This gives a smooth transition to offboard mode in flight.
+Sometimes, the command is not executed so call it twice and wait a  second inbetween.</pre></article>
+</div></details></section>
+<section id="FGV2-010" class="item" data-decision="extract"><div class="item-head"><div><h2>FGV2-010 · QGC doesn&#x27;t start up anymore</h2><p><b>px4 / 22525</b> · <a href="https://discuss.px4.io/t/22525" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 4 帖 / 905 字符 · <span class="badge badge-extract">extract · technical_information</span></p><p class="muted">content_item_id：<code>0c46fb7e-3e6b-4126-aa90-d1f3bbf4d948</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-010.item"><select aria-label="FGV2-010.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-010.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>主题记录 Windows 10 更新后 QGroundControl 启动无 GUI 界面且后台高占用并报重复实例错误（事件查看器指向 Qt5Sql.dll），并给出新建第二个 Windows 用户运行的变通方案。</p>
+<ul><li>原 v1 样本 FG010（4 帖，905 字符）；仅 2 条核心三元组即可完整概括，无需凑满 3 条。</li></ul>
+<h3>标准实体（entities）</h3><div class="scroll"><table><thead><tr><th>Key / 规范名</th><th>类型与作用域</th><th>等价别名 / 备注</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><b>QGroundControl</b><br><code>qgc</code></td><td><code>software</code><br><code>global</code></td><td>aliases: <code>QGC</code></td><td><div class="decision" data-review="FGV2-010.entity.qgc"><select aria-label="FGV2-010.entity.qgc 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-010.entity.qgc 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>QGC 启动无界面且后台高占用报错重复实例</b><br><code>qgc_no_gui_fault</code></td><td><code>fault</code><br><code>topic</code></td><td>aliases: <code>QGC doesn&#x27;t start up</code></td><td><div class="decision" data-review="FGV2-010.entity.qgc_no_gui_fault"><select aria-label="FGV2-010.entity.qgc_no_gui_fault 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-010.entity.qgc_no_gui_fault 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>在 Windows 新建第二个用户账号运行 QGC</b><br><code>new_windows_user_workaround</code></td><td><code>method</code><br><code>topic</code></td><td>aliases: <code>create second Windows user</code></td><td><div class="decision" data-review="FGV2-010.entity.new_windows_user_workaround"><select aria-label="FGV2-010.entity.new_windows_user_workaround 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-010.entity.new_windows_user_workaround 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>核心概括三元组（core_relations，1–3 条）</h3><div class="scroll"><table><thead><tr><th>Key</th><th>三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>r1</code></td><td><div class="triple"><b>QGroundControl</b> <code>qgc</code> —[<b>reports_fault</b>]→ <b>QGC 启动无界面且后台高占用报错重复实例</b> <code>qgc_no_gui_fault</code></div><p>Windows 10 更新后 QGroundControl 启动无窗口无任务栏图标但后台占约 30% CPU，重开提示已有实例运行（回帖日志指向 Qt5Sql.dll 异常）。</p></td><td><pre>{
+  &quot;os&quot;: &quot;Windows 10&quot;,
+  &quot;fault_module&quot;: &quot;Qt5Sql.dll&quot;,
+  &quot;cpu&quot;: &quot;30%&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-010.core.r1"><select aria-label="FGV2-010.core.r1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-010.core.r1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>r2</code></td><td><div class="triple"><b>在 Windows 新建第二个用户账号运行 QGC</b> <code>new_windows_user_workaround</code> —[<b>mitigates</b>]→ <b>QGC 启动无界面且后台高占用报错重复实例</b> <code>qgc_no_gui_fault</code></div><p>发帖人验证通过在同一台 Windows PC 新建第二个用户账号并登录运行 QGroundControl 可绕过该启动失败故障。</p></td><td><pre>{
+  &quot;os&quot;: &quot;Windows 10&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-010.core.r2"><select aria-label="FGV2-010.core.r2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-010.core.r2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>可接受备选三元组（acceptable_relations）</h3>
+<p class="muted">本主题无额外备选三元组，核心关系已充分概括。</p>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>forbidden_relation</code></td><td>将重装或 GPU 安全模式标为有效缓解方案<br><code>GPU safe mode -&gt; mitigates -&gt; qgc_no_gui_fault</code></td><td>原帖明确测试重装、管理员运行与 GPU 安全模式均无效。</td><td><div class="decision" data-review="FGV2-010.exclusion.ex1"><select aria-label="FGV2-010.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-010.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>ex2</code><br><code>boundary</code></td><td>将 Qt5Sql.dll 或 30% CPU 建为独立图谱实体</td><td>报错模块与资源占用率放在 qualifiers 即可。</td><td><div class="decision" data-review="FGV2-010.exclusion.ex2"><select aria-label="FGV2-010.exclusion.ex2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-010.exclusion.ex2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-010-p51576"><h4>#1 · kuchenesser</h4><p class="muted">post_id=51576 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/22525/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hey,&#32;
+I was always using QGC on my Windows 10 laptop. Recently it stopped working. I didn&#x27;t do any changes on my system (except for a windows update) and also tried to run QGC in the GPU safe/compatibility modes, as well as an admin. I also completly wiped it from my system and did a reinstall. But nothing worked.&#32;
+I always get a running QGC task in the background which then consumes ~30% of my CPU Power. But there&#x27;s no GUI nor is something shown in the task bar. When I try to open QGC again, without ending that task I get the &quot;An other Instance of QGC is already running&quot;-error.&#32;
+
+Did anyone ever experience this issue?</pre></article>
+<article class="post" id="FGV2-010-p54649"><h4>#2 · Danial8685</h4><p class="muted">post_id=54649 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/22525/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>hello i have now the same proplem after update , did u get it working now??</pre></article>
+<article class="post" id="FGV2-010-p55206"><h4>#3 · macon</h4><p class="muted">post_id=55206 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/22525/3" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Was there a resolution for this?  The event viewer has the faulting module Qt5Sql.dll</pre></article>
+<article class="post" id="FGV2-010-p55294"><h4>#4 · kuchenesser</h4><p class="muted">post_id=55294 · reply_to=3 · accepted=False · <a href="https://discuss.px4.io/t/22525/4" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hey,
+I didn&#x27;t find a solution. As a workaround I created a second user on my PC where I&#x27;m running QGC now. That worked.</pre></article>
+</div></details></section>
+<section id="FGV2-011" class="item" data-decision="extract"><div class="item-head"><div><h2>FGV2-011 · Reduce update rate of servo</h2><p><b>ardupilot / 143014</b> · <a href="https://discuss.ardupilot.org/t/143014" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 11 帖 / 5357 字符 · <span class="badge badge-extract">extract · technical_information</span></p><p class="muted">content_item_id：<code>3a1eccb0-0c7b-4c8b-a044-2e8dc9428684</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-011.item"><select aria-label="FGV2-011.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-011.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>中长帖（5,357 字符 / 11 帖）：超低速（&lt;1 km/h）ArduRover 4.7 无人拖拉机直线循迹轻微摆动且转向输出抖动，讨论并驳斥降舵机频率假设，最终发帖人已采纳确认调高转向速率前馈 ATC_STR_RAT_FF 后解决。</p>
+<ul><li>新增中长主题（ardupilot:143014，已采纳答案），重点考察排除帖中已被否定的“降低舵机刷新率”方案并准确抽取出核心前馈调参解决方案。</li></ul>
+<h3>标准实体（entities）</h3><div class="scroll"><table><thead><tr><th>Key / 规范名</th><th>类型与作用域</th><th>等价别名 / 备注</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><b>ArduRover</b><br><code>ardurover</code></td><td><code>software</code><br><code>global</code></td><td>aliases: <code>Rover 4.7</code>, <code>ArduPilot</code></td><td><div class="decision" data-review="FGV2-011.entity.ardurover"><select aria-label="FGV2-011.entity.ardurover 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-011.entity.ardurover 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>低速无人车直线循迹摆动与转向输出抖动</b><br><code>slow_rover_wobble_fault</code></td><td><code>fault</code><br><code>topic</code></td><td>aliases: <code>wobby path and RCOut noise</code></td><td><div class="decision" data-review="FGV2-011.entity.slow_rover_wobble_fault"><select aria-label="FGV2-011.entity.slow_rover_wobble_fault 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-011.entity.slow_rover_wobble_fault 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>调高转向速率前馈 ATC_STR_RAT_FF 等控制参数</b><br><code>steering_ff_tuning</code></td><td><code>method</code><br><code>topic</code></td><td>aliases: <code>tune ATC_STR_RAT_FF</code></td><td><div class="decision" data-review="FGV2-011.entity.steering_ff_tuning"><select aria-label="FGV2-011.entity.steering_ff_tuning 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-011.entity.steering_ff_tuning 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>核心概括三元组（core_relations，1–3 条）</h3><div class="scroll"><table><thead><tr><th>Key</th><th>三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>r1</code></td><td><div class="triple"><b>ArduRover</b> <code>ardurover</code> —[<b>reports_fault</b>]→ <b>低速无人车直线循迹摆动与转向输出抖动</b> <code>slow_rover_wobble_fault</code></div><p>在速度低于 1 km/h 的农用拖拉机平台上运行 ArduRover 4.7 时出现轻微路径摆动（wobby path）及转向舵机输出叠加抖动噪声。</p></td><td><pre>{
+  &quot;firmware&quot;: &quot;Rover 4.7&quot;,
+  &quot;speed&quot;: &quot;&lt;1 km/h&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-011.core.r1"><select aria-label="FGV2-011.core.r1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-011.core.r1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>r2</code></td><td><div class="triple"><b>调高转向速率前馈 ATC_STR_RAT_FF 等控制参数</b> <code>steering_ff_tuning</code> —[<b>mitigates</b>]→ <b>低速无人车直线循迹摆动与转向输出抖动</b> <code>slow_rover_wobble_fault</code></div><p>发帖人已采纳实测确认：将转向速率前馈参数 ATC_STR_RAT_FF 从 0.7 提升至 2.8（并配合巡航速度与最大转向速率调整）显著提升直线走线稳定性并解决问题。</p></td><td><pre>{
+  &quot;param&quot;: &quot;ATC_STR_RAT_FF: 0.7 -&gt; 2.8&quot;,
+  &quot;secondary_params&quot;: &quot;PSC_VEL_FF, CRUISE_SPEED, ATC_STR_RAT_MAX&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-011.core.r2"><select aria-label="FGV2-011.core.r2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-011.core.r2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>可接受备选三元组（acceptable_relations）</h3>
+<p class="muted">本主题无额外备选三元组，核心关系已充分概括。</p>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>forbidden_relation</code></td><td>将“降低舵机刷新率至 1-2Hz”抽取为 mitigates<br><code>降低舵机频率 -&gt; mitigates -&gt; slow_rover_wobble_fault</code></td><td>第 2 楼开发者明确否定该做法，指出降频只会让舵机阶跃变大、控制更不平滑，且日志 10Hz 仅为 RCOU 记录采样率而非 50Hz 输出率。</td><td><div class="decision" data-review="FGV2-011.exclusion.ex1"><select aria-label="FGV2-011.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-011.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>ex2</code><br><code>boundary</code></td><td>将参数名 ATC_STR_RAT_FF / PSC_VEL_FF / CRUISE_SPEED 建为实体</td><td>ArduPilot 参数名禁止建为独立实体。</td><td><div class="decision" data-review="FGV2-011.exclusion.ex2"><select aria-label="FGV2-011.exclusion.ex2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-011.exclusion.ex2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-011-p559795"><h4>#1 · SeptenJDT</h4><p class="muted">post_id=559795 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/143014/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I am automating a tractor, which runs very slow (less than 1km/h).
+It’s running ok, but I wonder about the servo rate. I haven’t changed the default from 50Hz. However, when analyzing logs, it seems the servo rate changes at 10Hz, not 50. Why is that ? And is there a possibility to do this only at 1 or 2Hz and smooth the output accordingly.&#32;
+
+Log file, a video and parameters can be found below.
+
+https://u.pcloud.link/publink/show?code=kZod4t5Z0f5oabKDvffA669PhSRythrANoRk</pre></article>
+<article class="post" id="FGV2-011-p559798"><h4>#2 · rmackay9</h4><p class="muted">post_id=559798 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/143014/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hi @SeptenJDT,
+
+Thanks for the log and the video, the tractor is looking really good.
+
+The output rate (50hz) is separate from the RCOU messages that appear in the logs (10hz) because the log files would become unmanageable if we logged every output to them.
+
+I&#x27;m not sure that lowering the servo output rate will help, I suspect it will make things worse because lowering the servo output rate should make the outputs **less** smooth.  Instead of changes being spread out over 25 to 50 output updates, they would be concentrated on larger jumps every 0.5 to 1sec.
+
+Slow vehicles are quite difficult to tune because their gains are a long way from the standard values and also the vehicle&#x27;s movements are way down close to the noise level.  What I mean by that is that there&#x27;s a certain amount of noise in the environment (rocking of the vehicle, even just the random noise that all sensors produce) and as the vehicle slows, its movements eventually fall down into that noise band and it&#x27;s difficult for the controllers to see the difference.
+
+The video of the vehicle turning looks quite good, are you seeing some issues?</pre></article>
+<article class="post" id="FGV2-011-p559800"><h4>#3 · SeptenJDT</h4><p class="muted">post_id=559800 · reply_to=2 · accepted=False · <a href="https://discuss.ardupilot.org/t/143014/3" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>@rmackay9 Thanks for the quick reaction.&#32;
+
+ArduPilot is doing fine on the tractor. In the log I sent, the error on  a straight line of 50m was still +/-20cm, but I got that down to half in the mean time. And the remaining error is due to imperfect steering mechanics (I will do a different topic for that).
+
+I am attaching a screenshot of NTUN XTrack vs Steering RCOut. The RCOut follows the XTrack error (about 2minute oscillations around the straight line, peak to peak 1500 to 1580) but it also has a “noise” component (peak to peak about 10-20) on top of that which is caused by tiny position errors (many reasons for that, but the rocking/vibration of the vehicle is one of them). I wonder whether this can be smoothed out because it doesn’t seem right and although tiny it does consume battery power.
+
+![image|690x327](upload://srqv8j5Lw1vhKJdTDELmUL5yTjF.jpeg)</pre></article>
+<article class="post" id="FGV2-011-p559801"><h4>#4 · rmackay9</h4><p class="muted">post_id=559801 · reply_to=3 · accepted=False · <a href="https://discuss.ardupilot.org/t/143014/4" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hi @SeptenJDT,
+
+OK, so this is a very mild case of &quot;wobby path&quot; (as we call it).  I think the solution is to increase PSC_VEL_FF which is mentioned on the [Position Controller wiki page](https://ardupilot.org/rover/docs/rover-tuning-navigation.html#position-controller) but probably incorrectly says that it should always be zero.  I wonder if you could try a value of 0.5 to see if that helps?
+
+FYI @stephendade</pre></article>
+<article class="post" id="FGV2-011-p559802"><h4>#5 · SeptenJDT</h4><p class="muted">post_id=559802 · reply_to=4 · accepted=False · <a href="https://discuss.ardupilot.org/t/143014/5" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>@rmackay9&#32;
+
+Thanks.&#32;
+
+I hope I can still try that before planting (end of april).</pre></article>
+<article class="post" id="FGV2-011-p559817"><h4>#6 · stephendade</h4><p class="muted">post_id=559817 · reply_to=3 · accepted=False · <a href="https://discuss.ardupilot.org/t/143014/6" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>That’s a *very* slow rover! Tuning is a bit difficult at that lower end.
+
+I’ve had some success with similar speed (albeit on a much smaller vehicle). Looking at your logs, a number of maximum speed and steering parameters are set too high (beyond what the vehicle can achieve):
+
+* Your CRUISE_SPEED and CRUISE_THROTTLE are way off. I’d suggest a CRUISE_SPEED of 0.13 and CRUISE_THROTTLE of 80
+* Likewise set WP_SPEED to 0.13
+* Decrease ATC_STR_RAT_MAX (max turn rate) to a realistic value for the vehicle - that looks to be around 40 degrees/sec. Also decrease ATC_STR_ACC_MAX to 20 degrees/sec/sec
+
+That should (along with @rmackay9’s advice above) help reduce the wobble.
+
+I would note that the sorts of turns you’re doing (&lt;10 degrees/sec) are typically far slower than what a typical vehicle does, and will likely require larger-than-typical PID values.</pre></article>
+<article class="post" id="FGV2-011-p559820"><h4>#7 · SeptenJDT</h4><p class="muted">post_id=559820 · reply_to=6 · accepted=False · <a href="https://discuss.ardupilot.org/t/143014/7" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>@stephendade Thanks for the advice.
+
+Actually, for the speed I was going to ask this in a different topic, but here goes.&#32;
+
+This tractor has a throttle lever that acts as a binary switch, you kick it in forward and it starts moving at a constant speed. Actual position of the lever doesn’t matter. So, I figured the speed settings didn’t matter that much.
+
+As for the turning parameters, I will try your suggestions.</pre></article>
+<article class="post" id="FGV2-011-p573757"><h4>#8 · SeptenJDT</h4><p class="muted">post_id=573757 · reply_to=None · accepted=True · <a href="https://discuss.ardupilot.org/t/143014/8" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Back in plowing season. And this problem is solved.
+
+The parameter that dramatically increased the straightness was ATC_STR_RAT_FF (changed from 0.7 to 2.8). I will share NTUN data at a later stage.</pre></article>
+<article class="post" id="FGV2-011-p573801"><h4>#9 · rmackay9</h4><p class="muted">post_id=573801 · reply_to=8 · accepted=False · <a href="https://discuss.ardupilot.org/t/143014/9" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hi @SeptenJDT,
+
+Great news!  Yes, [ATC_STR_RAT_FF](https://ardupilot.org/rover/docs/parameters.html#atc-str-rat-ff) is the most important parameter to get right when [tuning the steering control](https://ardupilot.org/rover/docs/rover-tuning-steering-rate.html).
+
+On our [wiki page](https://ardupilot.org/rover/docs/rover-tuning-steering-rate.html) we refer to it as just &quot;FF gain&quot;. I wonder if we should replace that with the actual parameter name like we do everywhere else.</pre></article>
+<article class="post" id="FGV2-011-p573802"><h4>#10 · SeptenJDT</h4><p class="muted">post_id=573802 · reply_to=9 · accepted=False · <a href="https://discuss.ardupilot.org/t/143014/10" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>@rmackay9 The actual parameter name might be a bit frightening to first time users. Instead a popup when hovering over the &quot;FF&quot; showing the actual parameter name (and for that matter also the other parameters in the tuning page) would definitely be useful and help with the learning.</pre></article>
+<article class="post" id="FGV2-011-p573803"><h4>#11 · Yuri_Rage</h4><p class="muted">post_id=573803 · reply_to=10 · accepted=False · <a href="https://discuss.ardupilot.org/t/143014/11" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>It&#x27;s possible to add plain-text links to the actual parameters like this: [steering rate feed forward](https://ardupilot.org/rover/docs/parameters.html#atc-str-rat-ff).</pre></article>
+</div></details></section>
+<section id="FGV2-012" class="item" data-decision="extract"><div class="item-head"><div><h2>FGV2-012 · Application of TF-Luna IIC in PixHawk1 (ArduPilot Firmware)</h2><p><b>ardupilot / 97957</b> · <a href="https://discuss.ardupilot.org/t/97957" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 3 帖 / 5377 字符 · <span class="badge badge-extract">extract · technical_information</span></p><p class="muted">content_item_id：<code>dd2ff689-09dc-4ef8-a73e-2cd741079fcb</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-012.item"><select aria-label="FGV2-012.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-012.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>中长帖（5,377 字符 / 3 帖）：Benewake 官方教程详述如何改装线序并将 TF-Luna 通过 I2C 接口接入运行 ArduPilot 的 Pixhawk 1 飞控用于避障与定高及参数设置（同时跟帖有用户反馈未能直接复现）。</p>
+<ul><li>新增中长主题（ardupilot:97957），包含详细接线、I2C/UART 模式与 ArduPilot 避障参数配置，兼含跟帖未复现的限制上下文。</li></ul>
+<h3>标准实体（entities）</h3><div class="scroll"><table><thead><tr><th>Key / 规范名</th><th>类型与作用域</th><th>等价别名 / 备注</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><b>Benewake TF-Luna</b><br><code>benewake_tfluna</code></td><td><code>product</code><br><code>global</code></td><td>aliases: <code>TF-Luna</code></td><td><div class="decision" data-review="FGV2-012.entity.benewake_tfluna"><select aria-label="FGV2-012.entity.benewake_tfluna 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-012.entity.benewake_tfluna 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>Pixhawk 1</b><br><code>pixhawk_1</code></td><td><code>product</code><br><code>global</code></td><td>aliases: <code>PixHawk1</code></td><td><div class="decision" data-review="FGV2-012.entity.pixhawk_1"><select aria-label="FGV2-012.entity.pixhawk_1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-012.entity.pixhawk_1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>核心概括三元组（core_relations，1–3 条）</h3><div class="scroll"><table><thead><tr><th>Key</th><th>三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>r1</code></td><td><div class="triple"><b>Benewake TF-Luna</b> <code>benewake_tfluna</code> —[<b>connected_to</b>]→ <b>Pixhawk 1</b> <code>pixhawk_1</code></div><p>教程说明需将 TF-Luna Pin4/Pin5 共同接地并互换 SDA/SCL 线序后接入 Pixhawk 1 的 I2C 接口用于避障和定高。</p></td><td><pre>{
+  &quot;interface&quot;: &quot;I2C&quot;,
+  &quot;blind_zone&quot;: &quot;20cm&quot;,
+  &quot;power&quot;: &quot;5V+-0.5V&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-012.core.r1"><select aria-label="FGV2-012.core.r1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-012.core.r1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>可接受备选三元组（acceptable_relations）</h3>
+<div class="scroll"><table><thead><tr><th>Key</th><th>备选三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>a1</code></td><td><div class="triple"><b>Benewake TF-Luna</b> <code>benewake_tfluna</code> —[<b>compatible_with</b>]→ <b>Pixhawk 1</b> <code>pixhawk_1</code></div><p>教程以 Pixhawk 1 飞控为例展示 TF-Luna（以及 TFmini-S/Plus、TF02-Pro）在 I2C 口的多传感器接入方式。</p></td><td><pre>{}</pre></td><td><div class="decision" data-review="FGV2-012.acceptable.a1"><select aria-label="FGV2-012.acceptable.a1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-012.acceptable.a1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>boundary</code></td><td>将 RNGFND1_TYPE / AVOID_ENABLE / PRX_TYPE 等参数名建为实体</td><td>参数名与 I2C 地址 0x08/0x09 应放 qualifiers，不建实体。</td><td><div class="decision" data-review="FGV2-012.exclusion.ex1"><select aria-label="FGV2-012.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-012.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>ex2</code><br><code>boundary</code></td><td>将全帖过度概括为“已验证无故障”，忽略 #2/#3 反馈</td><td>第 2、3 楼明确反映按此贴设置未工作，summary 须保持客观边界。</td><td><div class="decision" data-review="FGV2-012.exclusion.ex2"><select aria-label="FGV2-012.exclusion.ex2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-012.exclusion.ex2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-012-p398877"><h4>#1 · benewakelidar</h4><p class="muted">post_id=398877 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/97957/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>TF-Luna can be used with PixHawk1 for the purpose of obstacle avoidance and Altitude Hold. But because it’s a short range sensor so in most cases it is used for obstacle avoidance.
+
+**TF** **-Luna Settings** :
+
+Note: If there are any spikes while using the LiDAR as obstacle avoidance sensor then it is advised to change the frame rate to 250Hz, see the command details having command ID as 0x03 in the manual and for the sake of convenience configuring other parameters (like setting frame-rate, changing address etc.) in UART mode is recommended if you don’t have IIC-USB converter. A simple UART-USB adapter or board should work.
+
+At the time of writing this document latest firmware was 3.3.0. For firmware upgrade please contact our technical support.
+
+The default communication of TF-Luna is UART. LiDAR comes with a single cable. In order to use IIC, the cable needs a little modification, details are mentioned in the coming paragraph. Please see TF-Luna IIC communication pin details as below:
+
+![图片 2|443x500](upload://gAYLgAmALRvAv50F4xcVmRCZfq2.png)
+
+
+If we look at the pin configuration of TF-Luna, IIC can be set by grounding **pin-5 in addition to the other four pins** . For this purpose a customized cable is needed because in IIC mode we need to connect both pin-4 and pin-5 to the ground.
+
+The modified cable is shown below. I have connected green wire (pin-4) and blue wire (pin-5) to single pin which will go to the GND pin of the source. Leave pin-6 connected. Please ignore the color standard in this case as black wire represents RXD/SDA while yellow wires represents TXD/SCL, just follow the pin numbering according to the user-manual.
+
+![图片 4|690x343](upload://fhw8MTdkq7Chl0R1kGbogYqHO6v.jpeg)
+
+
+TF-Luna, TFmini-S, TFmini-Plus and TF02-Pro can be interfaced with IIC port of PixHak1 flight controller. Their settings are almost same. We take two TF-Luna LiDARs as example and set the address 0x08 and 0x09 separately.
+
+**PixHawk Connection:**
+
+![|644x281](file:///C:\Users\wyt99\AppData\Local\Temp\ksohtml24992\wps9.jpg) We take PixHawk1 flight controller as an example:
+
+![图片 3|690x281](upload://pKNBzjp2N1WY0M16Bb5bmtmONOJ.png)
+
+
+***Figure*** ***1*** ***:*** *Schematic Diagram of Connecting* *TF-* *Luna to I* *2* *C Interface of PixHawk*
+
+## **Note：**
+
+Default cable sequence of TF-Luna and PixHawk are different, please change it accordingly (SDA and SCL wires need to be interchanged). Look at the pinout of controller, pin configurations are **starting from left to right** :
+
+![图片2|690x184](upload://3yLi4ufvEBe0Cu9keCKShAE6mT6.png)
+
+
+IIC connector should be purchased by user
+
+If TF-Luna faces down, please take care the distance between lens and ground, it should be larger than TF-Luna’s blind zone (20cm)
+
+If more TF-Luna need to be connected (10 LiDARs are supported), the method is same.
+
+Power source should meet the product manual demands:5V±0.5V, larger than 150mA (peak current)*number of TF-Luna
+
+**Parameters settings** :
+
+**Common settings:**
+
+AVOID_ENABLE= 2 [if 3 = UseFence and UseProximitySensor doesn’t work in IIC then choose **2 = UseProximitySensor** ]
+
+AVOID_MARGIN=4
+
+PRX_TYPE=4
+
+**Settings for first TF-Luna** :
+
+RNGFND1_ADDR=08 [Address of #1 TF-Luna in decimal]
+
+RNGFND1_GNDCLEAR=25 [Unit: cm, depending upon mounting height of the module and should be larger LiDAR than non-detection zone]
+
+RNGFND1_MAX_CM=400 [It could be changed according to real demands but should be smaller than
+effective measure range of LiDAR, unit is cm]
+
+RNGFND1_MIN_CM=30 [It could be changed according to real demands and should be larger than
+LiDAR non-detection zone, unit is cm]
+
+RNGFND1_ORIENT=0 [#1 TF-Luna real orientation]
+
+RNGFND1_TYPE = 25 [TF-Luna IIC same as TFmini-Plus IIC]
+
+**Settings for second TF-Luna:**
+
+RNGFND2_ADDR=09 [Address of #2 TF-Luna in decimal]
+
+RNGFND2_GNDCLEAR=25
+
+RNGFND2_MAX_CM=400
+
+RNGFND2_MIN_CM=30
+
+RNGFND2_ORIENT=25 [#2 TF-Luna real orientation]
+
+RNGFND2_TYPE=25 [TF-Luna IIC same as TFmini-Plus IIC]
+
+Upon setting of these parameters, click [Write Params] on the right of the software to finish the process.
+
+If the error message “Bad LiDAR Health” or “Bad Proximity” appears, please check if the connection is correct and the power supply is normal.
+
+![|486x366](file:///C:\Users\wyt99\AppData\Local\Temp\ksohtml24992\wps11.jpg)How to see the target distance from the LiDAR: press *Ctrl+F* button in keyboard, the following window will pop out:
+![图片 2|665x500](upload://n8dYplddvfpkmu6anWOqwUnG9wJ.jpeg)
+
+Click button ***Proximity*** , the following window will appear:
+
+![图片3|509x499](upload://qVIIDfCWuYa30C0Rpex2qT2Lt4u.png)
+
+
+The number in green color means the distance from LiDAR in obstacle avoidance mode（the number only refresh when this window opens, closes, zooms in or zooms out, it doesn’t mean the real time distance from LiDAR and will not be influenced in Mission Planner The mission planner version at the time of writing this tutorial was v1.3.76.</pre></article>
+<article class="post" id="FGV2-012-p464971"><h4>#2 · ainzee</h4><p class="muted">post_id=464971 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/97957/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>update pls.. it doesnt work on mine..</pre></article>
+<article class="post" id="FGV2-012-p495803"><h4>#3 · Mario_Salamanca</h4><p class="muted">post_id=495803 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/97957/3" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I had this exact same setup and it doesnt work.
+I have already updated the firmware of the Luna and I also was able to correctly connect via UART. I have seen other posts and most people do need to modify the output through an arduino or something similar before using it .&#32;
+Are there not any commands that need to be sent or any arrangement to the Luna configuration that wasnt specified in here?</pre></article>
+</div></details></section>
+<section id="FGV2-013" class="item" data-decision="extract"><div class="item-head"><div><h2>FGV2-013 · No GPS Lock Issue</h2><p><b>px4 / 25365</b> · <a href="https://discuss.px4.io/t/25365" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 13 帖 / 7012 字符 · <span class="badge badge-extract">extract · technical_information</span></p><p class="muted">content_item_id：<code>8efcf974-b443-4a57-ab8e-72732ebeba45</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-013.item"><select aria-label="FGV2-013.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-013.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>中长帖（7,012 字符 / 13 帖）：u-blox NEO-M8N 在 PX4 下串口通信正常但 satellites_used=0 无法锁定定位，已采纳回复定位为室内遮挡与冷启动星历初始化不足，室外等待 2–3 分钟后成功解决。</p>
+<ul><li>新增中长主题（px4:25365，含 13 帖多轮排查与已采纳解决反馈），#4 附带提及的 micrortps_agent 其他传感器监听问题属于次要插曲。</li></ul>
+<h3>标准实体（entities）</h3><div class="scroll"><table><thead><tr><th>Key / 规范名</th><th>类型与作用域</th><th>等价别名 / 备注</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><b>u-blox NEO-M8N</b><br><code>ublox_neom8n</code></td><td><code>product</code><br><code>global</code></td><td>aliases: <code>ublox Neo-M8N</code>, <code>Neo-M8N</code></td><td><div class="decision" data-review="FGV2-013.entity.ublox_neom8n"><select aria-label="FGV2-013.entity.ublox_neom8n 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-013.entity.ublox_neom8n 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>PX4</b><br><code>px4</code></td><td><code>software</code><br><code>global</code></td><td>aliases: <code>PX4 Autopilot</code></td><td><div class="decision" data-review="FGV2-013.entity.px4"><select aria-label="FGV2-013.entity.px4 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-013.entity.px4 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>GPS 通信正常但无法定位（satellites_used=0）</b><br><code>no_gps_lock_fault</code></td><td><code>fault</code><br><code>topic</code></td><td>aliases: <code>No GPS Lock</code></td><td><div class="decision" data-review="FGV2-013.entity.no_gps_lock_fault"><select aria-label="FGV2-013.entity.no_gps_lock_fault 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-013.entity.no_gps_lock_fault 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>移至开阔室外等待 GNSS 星历搜星初始化</b><br><code>outdoor_gnss_init</code></td><td><code>method</code><br><code>topic</code></td><td><span class='muted'>无</span></td><td><div class="decision" data-review="FGV2-013.entity.outdoor_gnss_init"><select aria-label="FGV2-013.entity.outdoor_gnss_init 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-013.entity.outdoor_gnss_init 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>核心概括三元组（core_relations，1–3 条）</h3><div class="scroll"><table><thead><tr><th>Key</th><th>三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>r1</code></td><td><div class="triple"><b>u-blox NEO-M8N</b> <code>ublox_neom8n</code> —[<b>reports_fault</b>]→ <b>GPS 通信正常但无法定位（satellites_used=0）</b> <code>no_gps_lock_fault</code></div><p>u-blox NEO-M8N 接入 PX4 后 nsh 下 gps status 显示 UBX 通信正常（697 B/s），但持续为 fix_type=0、satellites_used=0 且无法绿灯锁定。</p></td><td><pre>{
+  &quot;protocol&quot;: &quot;UBX&quot;,
+  &quot;port&quot;: &quot;/dev/ttyS0&quot;,
+  &quot;baudrate&quot;: &quot;115200&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-013.core.r1"><select aria-label="FGV2-013.core.r1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-013.core.r1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>r2</code></td><td><div class="triple"><b>移至开阔室外等待 GNSS 星历搜星初始化</b> <code>outdoor_gnss_init</code> —[<b>mitigates</b>]→ <b>GPS 通信正常但无法定位（satellites_used=0）</b> <code>no_gps_lock_fault</code></div><p>已采纳回复指出设备通信已就绪只是室内或新地区搜星未完成，发帖人移至室外开阔空地等待 2–3 分钟后成功锁定 GPS。</p></td><td><pre>{
+  &quot;wait_time&quot;: &quot;2-3 min outdoors&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-013.core.r2"><select aria-label="FGV2-013.core.r2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-013.core.r2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>r3</code></td><td><div class="triple"><b>u-blox NEO-M8N</b> <code>ublox_neom8n</code> —[<b>compatible_with</b>]→ <b>PX4</b> <code>px4</code></div><p>PX4 可通过 /dev/ttyS0 串口与 UBX 协议正常识别并读取 u-blox NEO-M8N GPS 模块数据。</p></td><td><pre>{
+  &quot;protocol&quot;: &quot;UBX&quot;,
+  &quot;port&quot;: &quot;/dev/ttyS0&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-013.core.r3"><select aria-label="FGV2-013.core.r3 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-013.core.r3 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>可接受备选三元组（acceptable_relations）</h3>
+<div class="scroll"><table><thead><tr><th>Key</th><th>备选三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>a1</code></td><td><div class="triple"><b>PX4</b> <code>px4</code> —[<b>reports_fault</b>]→ <b>GPS 通信正常但无法定位（satellites_used=0）</b> <code>no_gps_lock_fault</code></div><p>PX4 飞控在 gps status 诊断输出中报告 fix_type=0 及 satellites_used=0。</p></td><td><pre>{}</pre></td><td><div class="decision" data-review="FGV2-013.acceptable.a1"><select aria-label="FGV2-013.acceptable.a1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-013.acceptable.a1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>boundary</code></td><td>把第 4 楼的 micrortps_agent / ROS 2 传感器读数为 0 作为本主题主要故障结论</td><td>全帖标题和已采纳解决方案均聚焦于 NEO-M8N 无法定位问题。</td><td><div class="decision" data-review="FGV2-013.exclusion.ex1"><select aria-label="FGV2-013.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-013.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>ex2</code><br><code>boundary</code></td><td>将 /dev/ttyS0、115200、0x0E 等端口地址建为实体</td><td>串口设备路径和速率属于 qualifiers 细节。</td><td><div class="decision" data-review="FGV2-013.exclusion.ex2"><select aria-label="FGV2-013.exclusion.ex2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-013.exclusion.ex2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-013-p56806"><h4>#1 · tugbakara</h4><p class="muted">post_id=56806 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/25365/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I am stuck in my GPS ( ublox Neo-M8N) and when I go outside it didn’t turn blinking green, its big blue led is blinking always and the switch is blingking red.
+Then I didn’t get the right outcomes from nsh (mavlink console) terminal, if you have a knowledge about it ,could you illuminate me please?Because I finished all the issues about GPS in discuss forum but I didn’t find the solution, this is the output that I got in terminal:
+
+
+
+```
+nsh&gt; gps status
+INFO  [gps] Main GPS
+INFO  [gps] protocol: UBX
+INFO  [gps] status: OK, port: /dev/ttyS0, baudrate: 115200
+INFO  [gps] sat info: disabled
+INFO  [gps] rate reading: 		   697 B/s
+INFO  [gps] rate position: 		  5.00 Hz
+INFO  [gps] rate velocity: 		  5.00 Hz
+INFO  [gps] rate publication:		  5.00 Hz
+INFO  [gps] rate RTCM injection:	  0.00 Hz
+ sensor_gps_s
+	timestamp: 72835397  (0.108428 seconds ago)
+	time_utc_usec: 1638873994399840
+	device_id: 11010053 (Type: 0xA8, SERIAL:0 (0x00))&#32;
+	lat: 410004809
+	lon: 291825571
+	alt: 179859
+	alt_ellipsoid: 217397
+	s_variance_m_s: 1000.0010
+	c_variance_rad: 3.1416
+	eph: 4294967.5000
+	epv: 4294967.5000
+	hdop: 99.9900
+	vdop: 99.9900
+	noise_per_ms: 102
+	jamming_indicator: 6
+	vel_m_s: 0.0000
+	vel_n_m_s: 0.0000
+	vel_e_m_s: 0.0000
+	vel_d_m_s: 0.0000
+	cog_rad: 0.0000
+	timestamp_time_relative: 0
+	heading: nan
+	heading_offset: 0.0000
+	automatic_gain_control: 1248
+	fix_type: 0
+	jamming_state: 0
+	vel_ned_valid: False
+	satellites_used: 0
+```</pre></article>
+<article class="post" id="FGV2-013-p56812"><h4>#2 · jimdgit</h4><p class="muted">post_id=56812 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/25365/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Can you post a picture so we can see how it is mounted?
+Also do you have a camera on the drone?</pre></article>
+<article class="post" id="FGV2-013-p56831"><h4>#3 · tugbakara</h4><p class="muted">post_id=56831 · reply_to=2 · accepted=False · <a href="https://discuss.px4.io/t/25365/3" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I don&#x27;t have a camera currently. I used TELEM1 to connect nsh and ACM0 for micrortps_agent side.
+![WhatsApp Image 2021-12-08 at 08.48.52|375x500](upload://er8S4bsMUlnTHER7zyK6SspjzMb.jpeg)
+![WhatsApp Image 2021-12-08 at 08.48.51|375x500](upload://5ijATyY3Twq88LynZBetbik7m99.jpeg)
+Also parameters are like:
+![Screenshot from 2021-12-08 08-53-22|690x388](upload://fwLX2G6k6wewFd8QbLWWjo1BnMH.jpeg)</pre></article>
+<article class="post" id="FGV2-013-p56832"><h4>#4 · tugbakara</h4><p class="muted">post_id=56832 · reply_to=2 · accepted=False · <a href="https://discuss.px4.io/t/25365/4" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>For the other sensor data , I can see them in the nsh terminal but not in the agent side:
+**nsh side:**
+
+```
+nsh&gt; listener sensor_combined
+
+TOPIC: sensor_combined
+ sensor_combined_s
+	timestamp: 97735200  (0.001099 seconds ago)
+	gyro_rad: [0.0006, 0.0063, -0.0013]
+	gyro_integral_dt: 5005
+	accelerometer_timestamp_relative: 0
+	accelerometer_m_s2: [0.0430, -9.8173, -0.0997]
+	accelerometer_integral_dt: 4991
+	accelerometer_clipping: 0
+```
+**agent side:**
+
+```
+ros2 run px4_ros_com sensor_combined_listener&#32;
+Starting sensor_combined listener node...
+
+RECEIVED SENSOR COMBINED DATA
+=============================
+ts: 0
+gyro_rad[0]: 0
+gyro_rad[1]: 0
+gyro_rad[2]: 0
+gyro_integral_dt: 0
+accelerometer_timestamp_relative: 0
+accelerometer_m_s2[0]: 0
+accelerometer_m_s2[1]: 0
+accelerometer_m_s2[2]: 0
+accelerometer_integral_dt: 0
+```
+when I try to see them in nsh terminal sensor by sensor, I see them their protocols I2C and SPI, like:
+
+
+```
+nsh&gt; listener sensor_mag
+
+TOPIC: sensor_mag 2 instances
+
+Instance 0:
+ sensor_mag_s
+	timestamp: 588927009  (0.028543 seconds ago)
+	timestamp_sample: 588926069  (940 us before timestamp)
+	device_id: 396825 (Type: 0x06, I2C:3 (0x0E))&#32;
+	x: -0.2371
+	y: -0.3250
+	z: 0.4083
+	temperature: nan
+	error_count: 0
+	is_external: False
+
+Instance 1:
+ sensor_mag_s
+	timestamp: 589140681  (0.004018 seconds ago)
+	timestamp_sample: 589139735  (946 us before timestamp)
+	device_id: 396809 (Type: 0x06, I2C:1 (0x0E))&#32;
+	x: 0.3409
+	y: 0.0871
+	z: 0.2537
+	temperature: nan
+	error_count: 0
+	is_external: True
+nsh&gt; listener sensor_baro
+
+TOPIC: sensor_baro
+ sensor_baro_s
+	timestamp: 618058600  (0.018138 seconds ago)
+	timestamp_sample: 618058591  (9 us before timestamp)
+	device_id: 3997730 (Type: 0x3D, SPI:4 (0x00))&#32;
+	error_count: 0
+	pressure: 990.0200
+	temperature: 38.3700
+```
+so if the protocol issue comes because of the UART to TTL converter , how can I solve it?</pre></article>
+<article class="post" id="FGV2-013-p56842"><h4>#5 · jimdgit</h4><p class="muted">post_id=56842 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/25365/5" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Thanks for posting the pictures. However we need to see it mounted on the drone.</pre></article>
+<article class="post" id="FGV2-013-p56871"><h4>#6 · marlinlinger</h4><p class="muted">post_id=56871 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/25365/6" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I suggest that you connect all the standard factory cables for the GPS, switch, buzzer, etc., (that came in the original shipping box) to the Pixhawk, without any of the additional wires going through the breadboard, mount it on the quadcopter without propellors, take it outdoors, and try to start the aircraft.  That will tell you if the system is working or not.  Usually the problems with a Pixhawk have to do with  the compass and calibration.  If the system works, then starting adding in the extra wires you have attached to the breadboard one by one, checking to see if the aircraft still starts after each change.  You will eventually identify the source of the problem.  With a Pixhawk, it will either work beautifully or it won&#x27;t work at all.  They work best when you only use the parts that came in the original box.  Changing parts like the GPS or cables just leads to frustration because they often do not match between manufacturers.  If it gets frustrating, sleep on it and the answer may come to you.</pre></article>
+<article class="post" id="FGV2-013-p56873"><h4>#7 · tugbakara</h4><p class="muted">post_id=56873 · reply_to=5 · accepted=False · <a href="https://discuss.px4.io/t/25365/7" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I will mount it but simply I made my pc as a companion computer before the calibration, RC settings etc. but Does it make any change in my error mounting frame? I didn&#x27;t get the logic behind it.</pre></article>
+<article class="post" id="FGV2-013-p56874"><h4>#8 · tugbakara</h4><p class="muted">post_id=56874 · reply_to=6 · accepted=False · <a href="https://discuss.px4.io/t/25365/8" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I will try it and make you know , thanks a lot for explanation basically.</pre></article>
+<article class="post" id="FGV2-013-p56883"><h4>#9 · tugbakara</h4><p class="muted">post_id=56883 · reply_to=6 · accepted=False · <a href="https://discuss.px4.io/t/25365/9" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I connect GPS module without any other connections (breadboard) and go outside but I got the same error. Is there anything you know about that error. Because first connection that I made GPS module works fine, now it is not. I didn&#x27;t change any parameter I just changed airframe, may error depend on it?</pre></article>
+<article class="post" id="FGV2-013-p56917"><h4>#10 · dlwalter</h4><p class="muted">post_id=56917 · reply_to=9 · accepted=True · <a href="https://discuss.px4.io/t/25365/10" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Your initial post of the output of `gps status` shows that the Pixhawk is talking to the GPS.  The last line of that output is important -&#32;
+
+`satellites_used: 0`
+
+That means that the GNSS device is working but can&#x27;t see any GNSS satellites in the sky.  This can be caused by a few things, including:
+
+- Being indoors (especially with thick walls/ceilings)
+- Being in an urban canyon.
+- GPS initialization time
+- Bad antenna
+
+Those hockey puck modules usually have the antenna built in, so the last one is unlikely.  When the devices are first booted in a new region they take a while to &quot;learn&quot; the constellations and figure out where they are.  Often you just need to give it time.
+
+The best bet is to get on a roof or open field (with a clear view of the southern sky if in the northern hemisphere) and let the GNSS device get a fix.  If you put it near a window (southern facing towards the equator if you can) and run the nsh `gps status` command you should start seeing the satellite count go up, although not as high as when you are outdoors.</pre></article>
+<article class="post" id="FGV2-013-p56923"><h4>#11 · rollys</h4><p class="muted">post_id=56923 · reply_to=9 · accepted=False · <a href="https://discuss.px4.io/t/25365/11" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Just for dibs, take a magnifier and inspect the pins where the GPS plugs into the FC and make sure that none of them are bent. Ask me how I know... Also inspect the GPS connector.
+
+You can always use [UAV Forecast](https://www.uavforecast.com/) to get an idea how many satellites are available in your area.
+
+Good luck.</pre></article>
+<article class="post" id="FGV2-013-p56924"><h4>#12 · tugbakara</h4><p class="muted">post_id=56924 · reply_to=10 · accepted=False · <a href="https://discuss.px4.io/t/25365/12" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Thank you so much! It was just waiting for two or three min. in outside solve the problem but I got another issue right now...</pre></article>
+<article class="post" id="FGV2-013-p56925"><h4>#13 · tugbakara</h4><p class="muted">post_id=56925 · reply_to=11 · accepted=False · <a href="https://discuss.px4.io/t/25365/13" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>thanks I will check it but I am facing another problem.</pre></article>
+</div></details></section>
+<section id="FGV2-014" class="item" data-decision="extract"><div class="item-head"><div><h2>FGV2-014 · Pixhawk 4 SPKT/DSM Connection Spektrum Receiver/Transmitter</h2><p><b>px4 / 22658</b> · <a href="https://discuss.px4.io/t/22658" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 4 帖 / 4503 字符 · <span class="badge badge-extract">extract · technical_information</span></p><p class="muted">content_item_id：<code>f267f244-e8a0-494b-a896-41a6b464cd12</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-014.item"><select aria-label="FGV2-014.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-014.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>中长帖（4,503 字符 / 4 帖）：讨论 Pixhawk 4 的 5 针 JST-GH DSM/SBUS 接口定义与 Spektrum SPM4650、FrSky R-XSR 接收机的协议（SBUS/CPPM）及线序接法，后半段解决 R-XSR 接线疑惑。</p>
+<ul><li>新增中长主题（px4:22658），涵盖多款接收机与 Pixhawk 4 的硬件接口接线及信号协议细节。</li></ul>
+<h3>标准实体（entities）</h3><div class="scroll"><table><thead><tr><th>Key / 规范名</th><th>类型与作用域</th><th>等价别名 / 备注</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><b>Pixhawk 4</b><br><code>pixhawk_4</code></td><td><code>product</code><br><code>global</code></td><td>aliases: <code>Pixhawk4</code></td><td><div class="decision" data-review="FGV2-014.entity.pixhawk_4"><select aria-label="FGV2-014.entity.pixhawk_4 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-014.entity.pixhawk_4 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>FrSky R-XSR</b><br><code>frsky_rxsr</code></td><td><code>component</code><br><code>topic</code></td><td>aliases: <code>R-XSR</code></td><td><div class="decision" data-review="FGV2-014.entity.frsky_rxsr"><select aria-label="FGV2-014.entity.frsky_rxsr 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-014.entity.frsky_rxsr 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><b>Spektrum SPM4650</b><br><code>spektrum_spm4650</code></td><td><code>component</code><br><code>global</code></td><td>aliases: <code>SPM4650</code></td><td><div class="decision" data-review="FGV2-014.entity.spektrum_spm4650"><select aria-label="FGV2-014.entity.spektrum_spm4650 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-014.entity.spektrum_spm4650 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>核心概括三元组（core_relations，1–3 条）</h3><div class="scroll"><table><thead><tr><th>Key</th><th>三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>r1</code></td><td><div class="triple"><b>FrSky R-XSR</b> <code>frsky_rxsr</code> —[<b>connected_to</b>]→ <b>Pixhawk 4</b> <code>pixhawk_4</code></div><p>回帖明确指出应将 FrSky R-XSR 的 GND、+5V 与 SBUS_OUT（而非 SBUS_IN）接至 Pixhawk 4 的 DSM/SBUS RC 或 PPM RC 接口（S-Port 仅在需遥测时使用）。</p></td><td><pre>{
+  &quot;port&quot;: &quot;DSM/SBUS RC or PPM RC&quot;,
+  &quot;pins&quot;: &quot;GND, +5V, SBUS_OUT&quot;
+}</pre></td><td><div class="decision" data-review="FGV2-014.core.r1"><select aria-label="FGV2-014.core.r1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-014.core.r1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>可接受备选三元组（acceptable_relations）</h3>
+<div class="scroll"><table><thead><tr><th>Key</th><th>备选三元组与依据摘要</th><th>qualifiers</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>a2</code></td><td><div class="triple"><b>Spektrum SPM4650</b> <code>spektrum_spm4650</code> —[<b>connected_to</b>]→ <b>Pixhawk 4</b> <code>pixhawk_4</code></div><p>Spektrum SPM4650 可按 Pin2-&gt;S、Pin4-&gt;+、Pin5-&gt;- 线序接入 Pixhawk 4 的 DSM/SBUS RC 端口。</p></td><td><pre>{}</pre></td><td><div class="decision" data-review="FGV2-014.acceptable.a2"><select aria-label="FGV2-014.acceptable.a2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-014.acceptable.a2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>boundary</code></td><td>将 SBUS_IN 标为接入 Pixhawk 4 接收机命令的引脚</td><td>第 3 楼明确指出应接 SBUS_OUT，SBUS_IN 仅用于主从接收机级联。</td><td><div class="decision" data-review="FGV2-014.exclusion.ex1"><select aria-label="FGV2-014.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-014.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr><tr class="review-unit"><td><code>ex2</code><br><code>boundary</code></td><td>将引脚编号 Pin 2 / Pin 4 或线缆价格 $30 建为实体</td><td>引脚编号和价格不作为实体。</td><td><div class="decision" data-review="FGV2-014.exclusion.ex2"><select aria-label="FGV2-014.exclusion.ex2 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-014.exclusion.ex2 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-014-p51812"><h4>#1 · Soren</h4><p class="muted">post_id=51812 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/22658/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hello and thank you to all ahead of time for any help,&#32;
+
+I am currently assembling a HolyBro S500 v2 kit with the hopes of using a Spektrum DX6e transmitter and a AR620 or SPM4650 receiver. I had feverishly ordered everything thinking I had everything I needed until I came upon using the DSM/SPKT connector for the receiver. Closer inspection of the kit upon arrival yielded a cluster of wires that weren&#x27;t intuitively usable with a Spektrum receiver. According to the PX4 documentation from this link, https://docs.px4.io/v1.9.0/en/getting_started/rc_transmitter_receiver.html, all Spektrum DSM RC receivers are compatible and must be connected to the SPKT/DSM input.
+
+With the understanding that the cables have to connect via the SPKT/DSM port, I thought there would be a turnkey cable available from HolyBro/ Spektrum with the kit but that does not seem to be the case. For hooking up the receivers, I searched the forums and looked at the Pixhawk 2 and Pixhawk 4 pinouts. The number of pins went from three on the Pixhawk 2 to five on the Pixhawk 4. I am currently continuing forward with trying to make a custom wire with a 5 pin JST-GH connector to 4 pin JST-GH connector to the SPKT/DSM port, but am unsure about which of the new pins are necessary. I know that there were initial SRXL2 incompatibilities with Pixhawk that have been resolved since its release.
+
+Pixhawk 4 DSM RC Port
+Pin Signal Volt
+1(null) VDD_5V_SBUS_RC +5V
+2(yellow) SBUS* +3.3V
+3(null) RSSI** +3.3V
+4(red) VDD_3V3_SPEKTRUM +3.3V
+5(black) GND GND&#32;&#32;
+* Connect SBUS or DSM/SPKT receiver&#x27;s signal wire here
+** Sends the RC singal strength
+
+SPM4650 Pins
+1 S
+2 N/C (No Connect)
+3 +
+4 -&#32;
+
+Included Pixhawk 4 DSMX receiver cable
+5 pin JST GH to 3 pin Molex Picoblade&#32;
+
+The supplied DSMX receiver has cables on the 2,4,and 5 pins.
+I was going to strip the molex picoblade end of the wire and solder it onto the SPM4650 pins with the following connections:
+DSM/SBUS RC Port =&gt; SPM4650
+2 (SBUS* +3.3V) =&gt; 1 (S)
+4 (VDD_3V3_SPEKTRUM +3.3V) =&gt; 3 (+)
+5 (GND) =&gt; 4 (-)
+
+Would this be an appropriate connection for the Pixhawk 4 and a Spektrum receiver or have I missed the boat entirely?
+
+Any circumferential information, sources, or advice would be appreciated as the PX4 documentation did not specify any recommended Spektrum transmitter/receiver pairs so this would be a chance to expand upon that.&#32;
+
+
+Chris</pre></article>
+<article class="post" id="FGV2-014-p52818"><h4>#2 · VincentD</h4><p class="muted">post_id=52818 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/22658/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hey !&#32;
+I have the very same question using R-XSR receivers from FrSky.&#32;
+Did you find the answer ?&#32;
+
+I bought the PX4 Vision which provides several cables to connect to the DSM/SBUS connector on the Pixhawk.&#32;
+But the 4 cables used that are coming from the R-XSR are the following one:
+- GND
+- +5 V
+- S-Port&#32;
+- SBUS_IN&#32;
+
+or it seems that I should use the SBUS_OUT to send command to the Pixhawk4.&#32;
+
+Did you just rewire the connector ?&#32;
+
+Thanks for help !</pre></article>
+<article class="post" id="FGV2-014-p52842"><h4>#3 · Soren</h4><p class="muted">post_id=52842 · reply_to=2 · accepted=False · <a href="https://discuss.px4.io/t/22658/3" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I believe the connection I provided is correct. However, the Spektrum RX require two cables totaling $30 in order to update. One of them I don&#x27;t have so I went with FrSky setup instead.&#32;
+
+This wiring diagram from the documentation shows that you should be connecting to the DSM/SBUS RC or PPM RC with your receiver.&#32;
+https://docs.px4.io/master/en/assembly/quick_start_pixhawk4.html
+
+Your receiver is both an S.Bus and CPPM. The default signal is CPPM according to the manual I found here: https://www.frsky-rc.com/wp-content/uploads/Downloads/Manual/R-XSR/R-XSR%20ACCST%20-Manual.pdf
+
+You can change the signal by following the video on this page:
+https://www.frsky-rc.com/product/r-xsr/
+An interesting note from the manual: &quot;SBUS/CPPM output (BLUE LED stay lit indicates R-XSR in SBUS mode, otherwise in CPPM mode)&quot;
+
+You do not need to worry about S-Port (Smart Port) unless you want the telemetry broadcast from the RX too. Tutorials on how to connect telemetry this can be found here: https://docs.px4.io/v1.9.0/en/peripherals/frsky_telemetry.html
+
+I believe SBUS_IN is not used unless you are setting up a Master/Slave connection with another RX.&#32;
+
+I think GND,+5V, and SBUS_OUT on the RX side is all you will need but whether you use the DSM/SBUS RC or the PPM RC with the Pixhawk is up to you.&#32;
+
+Here is an interesting article if you would like more than enough info on telemetry signals:&#32;
+https://lubin.kerhuel.eu/uxv/block-receiver-telemetry/
+
+I hope you found this informative and helpful. Feel free to follow up with either your success or failure as it will certainly help anyone in the future.
+
+Chris</pre></article>
+<article class="post" id="FGV2-014-p53311"><h4>#4 · VincentD</h4><p class="muted">post_id=53311 · reply_to=3 · accepted=False · <a href="https://discuss.px4.io/t/22658/4" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Sorry for delay, but thanks Chris your answer did help me a lot !</pre></article>
+</div></details></section>
+<section id="FGV2-015" class="item" data-decision="skip"><div class="item-head"><div><h2>FGV2-015 · End of Project Clearance Sale</h2><p><b>ardupilot / 125125</b> · <a href="https://discuss.ardupilot.org/t/125125" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 1 帖 / 330 字符 · <span class="badge badge-skip">skip · non_technical_or_commercial</span></p><p class="muted">content_item_id：<code>63ad7ed9-4a96-45f1-a0f9-557c035dc679</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-015.item"><select aria-label="FGV2-015.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-015.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>项目结束二手器材清仓售卖帖（Basler/Oak-D/Realsense/VOXL CAM 等标价出售），不含无人机软硬件配置、协议或故障排障技术知识。</p>
+<ul><li>门控负样本（skip / 商业清仓）：虽然出现多种视觉硬件型号，但文本仅为商品价格列表，不能抽取入图。</li></ul>
+<p class="muted">本主题期望决策为 <code>skip</code>，不应产出任何实体或关系三元组。</p>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>boundary</code></td><td>严禁从售卖价格表里抽取出设备关系</td><td>仅列出商品名与美元标价，无任何技术使用或兼容关系。</td><td><div class="decision" data-review="FGV2-015.exclusion.ex1"><select aria-label="FGV2-015.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-015.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-015-p496316"><h4>#1 · ppoirier</h4><p class="muted">post_id=496316 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/125125/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>D435i - D405 Sold
+
+Description			        Sale Price $ US
+BASLER Blaze-101 ToF		990
+Basler Camera  + Lens	        900
+Oak D - 			                150&#9;&#9;&#9;
+OakD Wide - 		                 200
+Realsense D435 - 		         160&#9;
+VOXL CAM		                  500
+
++ Shipping : TBD&#9;
+
+![image|435x500](upload://v26FktAA37cXCVbRxwYqJ0IUnic.jpeg)</pre></article>
+</div></details></section>
+<section id="FGV2-016" class="item" data-decision="skip"><div class="item-head"><div><h2>FGV2-016 · Hiring — Autonomous Waypoint Programmer for Residential Property (Orange County, CA) | Paid Project</h2><p><b>ardupilot / 144246</b> · <a href="https://discuss.ardupilot.org/t/144246" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 2 帖 / 2184 字符 · <span class="badge badge-skip">skip · non_technical_or_commercial</span></p><p class="muted">content_item_id：<code>b051ebc7-058f-4a62-afa1-139bb044d846</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-016.item"><select aria-label="FGV2-016.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-016.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>付费外包/项目招募贴（寻找熟悉 ArduPilot 或 DJI SDK 的程序员实现住宅区定时航点巡检与照片上传），属于商业需求对接而非具体技术方案或故障排查。</p>
+<ul><li>门控负样本（skip / 项目外包招募）：2,184 字符较长且提及 ArduPilot/DJI SDK，但全篇仅为业务外包需求书，专门检验门控能否识别招聘广告。</li></ul>
+<p class="muted">本主题期望决策为 <code>skip</code>，不应产出任何实体或关系三元组。</p>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>boundary</code></td><td>严禁根据招募需求描述抽取 ArduPilot/DJI SDK 技术关系</td><td>帖子是在征集外包方案而非展示已实现的技术配置、参数或故障现象。</td><td><div class="decision" data-review="FGV2-016.exclusion.ex1"><select aria-label="FGV2-016.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-016.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-016-p565982"><h4>#1 · Jenna_Rivero</h4><p class="muted">post_id=565982 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/144246/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Hi ArduPilot community,
+
+I&#x27;m coordinating on behalf of a private client in Orange County, California, and we&#x27;re looking to hire an experienced ArduPilot (or DJI SDK) developer for a focused, one-time programming project.
+
+**What we need:**
+
+We want to configure a drone for fully autonomous, scheduled perimeter and roof survey flights over a private residential property. The drone must:
+
+* Fly a pre-programmed waypoint route (perimeter + roof flyover) and return to a fixed landing spot
+
+* Launch and land automatically on a configurable schedule — no manual intervention per flight
+
+* Capture still images (snapshots only, no video) and upload them to a cloud destination post-flight
+
+* Complete each flight in under 5 minutes
+
+* Operate 3–4 times per week on an automated schedule
+
+**Technical scope:**
+
+* Waypoint mission programming with scheduled autonomous launch
+
+* Image capture configuration (snapshots only)
+
+* Cloud upload integration (destination TBD — client handles cloud setup)
+
+* No GPS-denied or indoor navigation needed — standard outdoor residential environment
+
+* Battery manually charged by on-site staff — no self-charging or docking station required
+
+**This is NOT:**
+
+* A drone pilot or operator role
+
+* An ongoing service contract or monitoring engagement
+
+* A data analysis or mapping project
+
+**Engagement:**
+
+* One-time project, fixed or hourly rate
+
+* Initial paid discovery call before any site visit
+
+* Remote collaboration welcome; Orange County area preferred for eventual on-site configuration
+
+**Drone platform:**
+
+Not yet finalized — open to your recommendation based on the requirements. DJI or ArduPilot-compatible hardware preferred.
+
+**To express interest:**
+
+Please reply here or send a direct message with:
+
+* Brief background and relevant experience
+
+* Any past autonomous waypoint or scheduled flight projects (links or descriptions welcome)
+
+* Your preferred rate (hourly or project-based)
+
+We&#x27;ll review all responses and reach out to shortlisted candidates for a paid discovery call.
+
+Thanks in advance — looking forward to hearing from the community.</pre></article>
+<article class="post" id="FGV2-016-p573753"><h4>#2 · Eren_Hocoklu</h4><p class="muted">post_id=573753 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/144246/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Is this solved? Im working on a project. I would like to help if its still standing.</pre></article>
+</div></details></section>
+<section id="FGV2-017" class="item" data-decision="skip"><div class="item-head"><div><h2>FGV2-017 · QGC Dev Call: August 06, 2021</h2><p><b>px4 / 23412</b> · <a href="https://discuss.px4.io/t/23412" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 1 帖 / 586 字符 · <span class="badge badge-skip">skip · no_usable_information</span></p><p class="muted">content_item_id：<code>b1140e7b-9d9a-4e8d-a416-39a0c5e0b9fb</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-017.item"><select aria-label="FGV2-017.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-017.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>QGroundControl 双周开发者例会日程公告（仅含 Jitsi 会议室链接、社区问答与项目看板模板议程），没有任何可入图的具体技术事实或排障内容。</p>
+<ul><li>门控负样本（skip / 开发者例会模板公告），与开发集中 px4:24980 类型相同但主题独立。</li></ul>
+<p class="muted">本主题期望决策为 <code>skip</code>，不应产出任何实体或关系三元组。</p>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>boundary</code></td><td>严禁对例会模板公告抽取实体或关系</td><td>仅包含例会链接与空议程模板，无任何技术内容。</td><td><div class="decision" data-review="FGV2-017.exclusion.ex1"><select aria-label="FGV2-017.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-017.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-017-p53198"><h4>#1 · rroche</h4><p class="muted">post_id=53198 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/23412/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre># August 06, 2021
+## Join us
+
+https://meet.jit.si/GCS-bi-weekly
+
+## Agenda
+
+* Community Q&amp;A
+* Project Board Discussion
+  * High priority queue
+* Releases
+* In-Depth discussions (optional)
+
+---
+### Attendee List
+* Moderator:&#32;
+*&#32;
+
+## Community Q&amp;A
+
+Raise your questions!
+
+## High priority queue
+
+Discussion based on board:
+
+https://github.com/mavlink/qgroundcontrol/projects/2
+
+## Releases
+
+## In-Depth discussions (optional)
+
+For smaller groups expanding technical discussions, stay until the end and follow up.
+
+
+---
+
+If you have any feedback or corrections please comment on this post.</pre></article>
+</div></details></section>
+<section id="FGV2-018" class="item" data-decision="skip"><div class="item-head"><div><h2>FGV2-018 · Chargebotic: Looking for &quot;Founding Engineer (equity) and Engineering Interns (unpaid)&quot; for a part-time position, remote / on site</h2><p><b>px4 / 50142</b> · <a href="https://discuss.px4.io/t/50142" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 1 帖 / 832 字符 · <span class="badge badge-skip">skip · non_technical_or_commercial</span></p><p class="muted">content_item_id：<code>52315bd1-c81e-443a-b5aa-55213ee12f90</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-018.item"><select aria-label="FGV2-018.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-018.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>初创团队（Chargebotic）发布的人才招聘帖（招聘创始工程师与实习生），虽简短介绍其高压线取电巡检无人机 Kestrel 及提及 PX4/ArduPilot 技能要求，但主题本质为求职招聘信息。</p>
+<ul><li>高难度门控边界（skip / 招聘广告内含硬核参数诱饵）：测试分类器是否能识别文本主意图为招聘，而非被 PX4/ArduPilot/250W 诱导出关系。</li></ul>
+<p class="muted">本主题期望决策为 <code>skip</code>，不应产出任何实体或关系三元组。</p>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>boundary</code></td><td>严禁将招聘职位技能要求（PX4/ArduPilot）抽取为系统使用关系</td><td>技能要求属于岗位 JD，不构成该无人机的工程技术事实或排障知识。</td><td><div class="decision" data-review="FGV2-018.exclusion.ex1"><select aria-label="FGV2-018.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-018.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-018-p104062"><h4>#1 · BoRedfearn</h4><p class="muted">post_id=104062 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/50142/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Chargebotic is a pre-seed startup in San Francisco building Kestrel, a drone that perches on energized power lines and harvests its own power inductively for utility line inspection. We&#x27;re at TRL 4 with a utility pilot, and our latest bench test harvested 250 W with new 2 kg magnetics.
+
+We&#x27;re looking for:
+- A founding engineer: PX4 or ArduPilot flight controls and autonomy, power electronics, mechanical, or utility/high-voltage hardware.
+- Engineering interns: EE, ME, or aerospace students.
+
+To be upfront: we&#x27;re pre-raise. The founding role is equity only with no salary yet. Internships are unpaid or for academic credit. In-person SF preferred, remote is fine for the right fit.
+
+Job post: https://wellfound.com/l/2CQzvB
+To apply, email bo@chargebotic.com with a short note on your background and a resume or project photos.</pre></article>
+</div></details></section>
+<section id="FGV2-019" class="item" data-decision="defer"><div class="item-head"><div><h2>FGV2-019 · Single Copter software change to horizontal flight</h2><p><b>ardupilot / 123179</b> · <a href="https://discuss.ardupilot.org/t/123179" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 23 帖 / 12685 字符 · <span class="badge badge-defer">defer · topic_too_long</span></p><p class="muted">content_item_id：<code>b38eac91-89e2-4ba4-a0a2-b5d84db8009f</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-019.item"><select aria-label="FGV2-019.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-019.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>主题可见帖子共 23 楼、总计 12,685 字符，超过主题级单次处理上限 12,000 字符，应在预过滤阶段直接延迟（defer），零 LLM 调用。</p>
+<ul><li>超长边界正交样本（ardupilot:123179，12,685 字符 &gt; 12,000 阈值），专门验证确定性 topic_too_long 拦截逻辑。</li></ul>
+<p class="muted">本主题期望决策为 <code>defer</code>，不应产出任何实体或关系三元组。</p>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>boundary</code></td><td>禁止绕过 max_topic_chars 阈值调用模型强行抽取</td><td>超过 12,000 字符应统一返回 decision=&#x27;defer&#x27; 与 reason_code=&#x27;topic_too_long&#x27;。</td><td><div class="decision" data-review="FGV2-019.exclusion.ex1"><select aria-label="FGV2-019.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-019.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-019-p489493"><h4>#1 · jaco</h4><p class="muted">post_id=489493 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>By my understanding, single copter mainly operates in vertical position with the offset circa +/- 30 - 40 degrees.&#32;
+I am wondering, is it possible to expand the single copter’s flight capabilities in horizontal flight? I mean, transition to horizontal flight using the copter software without switching to plane or tailsitter modes. I would imagine that transition requires massive amount of power in case of copter’s traditional design. I am guessing turning off limits in copter mode is not the way only. Any suggestion or direction I have to follow, please.</pre></article>
+<article class="post" id="FGV2-019-p489513"><h4>#2 · LupusTheCanine</h4><p class="muted">post_id=489513 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/2" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I don&#x27;t think so, at least for attitude, velocity and position controlled modes in acro you can fly in any orientation you want. Copter guidance isn&#x27;t suitable for horizontal flight.
+
+You should use tailsitter plane configuration https://ardupilot.org/plane/docs/guide-tailsitter.html#guide-tailsitter</pre></article>
+<article class="post" id="FGV2-019-p489542"><h4>#3 · jaco</h4><p class="muted">post_id=489542 · reply_to=2 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/3" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I’ve added small wings to my single copter. What parameters, should I change to allow it fly horizontally, and even nose down like a plane?
+
+The default parameter, I believe, is 45 deg from vertical. If I set it to 0 degrees it will allow it to pitch 90 deg making it fly horizontally, like a plane.
+
+I would like to disable that all together so I can even point down / fly nose down.
+
+Please let me know what should be done to accomplish that.</pre></article>
+<article class="post" id="FGV2-019-p489572"><h4>#4 · LupusTheCanine</h4><p class="muted">post_id=489572 · reply_to=3 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/4" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Once again Copter firmware isn&#x27;t suitable for horizontal flight. You can increase attitude limits but it will still be flying like a multirotor.</pre></article>
+<article class="post" id="FGV2-019-p489756"><h4>#5 · Andrew_D</h4><p class="muted">post_id=489756 · reply_to=None · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/5" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Coincidently I&#x27;m interested in the same thing. It&#x27;d be great if someon who knows the ArduCopter software well, could offer his advise.
+Being able to also fly in an &quot;airplane mode&quot; offers several advantages over a tail-sitter. Especially if the predominant mode of operation is a single copter.&#32;
+Beside, trying to implement and learn new software (ArduPilot) in a single copter (!) will take a long time, and spells... crushes that will total the copter.
+
+In my case I am adding two very small wings to my single copter. No controlling surfaces on the wings.
+
+If flying in Acro allows for that, it is great news. However, the description of Acro says: &quot;holds attitude, no self-level&quot;. I just wonder how &quot;holds attitude&quot; would work when fluing &quot;like an airplane&quot;. Deffinately it cound not be done by autmatic throttle adjustment. Unless there is a way to disable the &quot;holding attitude&quot; for Acro only, I don&#x27;t see Acro as an option.
+
+There is also a Sport mode, but the same thing: &quot;works like Alt-Hold, but holds pitch and roll when sticks centered&quot;.
+
+Lastly - is it feasible to disable Angle_Max? If so, will it do what we are looking for? Something tells me  it will not.</pre></article>
+<article class="post" id="FGV2-019-p489775"><h4>#6 · LupusTheCanine</h4><p class="muted">post_id=489775 · reply_to=5 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/6" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>A**t**titude is not A**l**titude former is orientation in space and later is height over datum.
+
+Acro &quot;Holds attitude&quot; mens that it keeps orientation in space, throttle is under manual control.
+It will fight any attitude disturbances.</pre></article>
+<article class="post" id="FGV2-019-p489787"><h4>#7 · Andrew_D</h4><p class="muted">post_id=489787 · reply_to=6 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/7" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Thank you Lupus for the clarification.&#32;
+This makes all the difference in the world. So Acro it is. Now I can give it a try!</pre></article>
+<article class="post" id="FGV2-019-p489789"><h4>#8 · Andrew_D</h4><p class="muted">post_id=489789 · reply_to=6 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/8" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Out of curiosity - what will likely happen if one switches from Arco to Stabilize or to Alt-Hold while flying horyzinatlly like a plane? Will the copter manage to right itsel up, or it&#x27;s too much to ask of it?
+
+Will try to switch after bringing the copter to a semi-vertical flight, but it&#x27;d be good to know.</pre></article>
+<article class="post" id="FGV2-019-p489807"><h4>#9 · LupusTheCanine</h4><p class="muted">post_id=489807 · reply_to=8 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/9" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>It depends on the design. Flight controller will do its best.</pre></article>
+<article class="post" id="FGV2-019-p493504"><h4>#10 · Andrew_D</h4><p class="muted">post_id=493504 · reply_to=9 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/10" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I was about to test my copter when I discovered one thing that is really troubling to me:
+
+In the description of Acro mode it says: &quot;Release the sticks and the vehicle will maintain its current attitude and will not return to level&quot;.
+
+I would want the vehicle not to try to maintain its attitude or try to correct for anything.
+So my question is: is there a mode in Arducopter that makes the autopilot do... NOTHING?
+
+I&#x27;d like that mode to give me total controll of the copter manually. Attitude, altitude, everything.
+Autopilot does nothing when it comes to controlling the vehicle. I want to do everything manually.  Myself. Just like in the good old days when flying model aircraft. It&#x27;s me, my radio, and my model plain. I&#x27;m sure you know what I mean.
+
+If there is no such mode, which I think there should be as a base line mode, is there anything that I can do, any parameters that I could change, to make Acro or any other mode work the way I just described?
+
+PS. I see so many parameters, which I maxed out, such as Loit_Angle_Max, PSC_Angle_Max, Avoid_Angle_Max. I need to be able to fly my single copter nose up, noce down, or hirizontal in the Acro mode.
+I hope the above parameters do not apply to Acro, because the max lean ange that I can set is 80 degrees from vertical. I thrully hope that is for Loiter only.</pre></article>
+<article class="post" id="FGV2-019-p493507"><h4>#11 · LupusTheCanine</h4><p class="muted">post_id=493507 · reply_to=10 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/11" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>There is none for multirotors as they are uncontrollable without computer input.</pre></article>
+<article class="post" id="FGV2-019-p493508"><h4>#12 · Juergen-Fahlbusch</h4><p class="muted">post_id=493508 · reply_to=10 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/12" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>[quote=&quot;Andrew_D, post:10, topic:123179&quot;]
+single copter
+[/quote]
+You mean a traditional heli? The good old days was also the same traditional heli? Not using a flybar and a gyro for the tail?</pre></article>
+<article class="post" id="FGV2-019-p493509"><h4>#13 · MaxBuzz</h4><p class="muted">post_id=493509 · reply_to=12 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/13" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>A SingleCopter is a thing with one fixed-pitch (essentially standard multicopter) propeller and (currently only four) vanes/flaps to control pitch, roll and yaw. Like this for instance.
+
+https://www.youtube.com/watch?v=mot8m9j-pNQ
+
+Regarding the concerns of the topic starter, I have recently communicated with a guy who essentially wanted to build a tailsitter with singlecopter-like flaps. I needed to introduce another type of control surfaces to ArduPlane&#x27;s tailsitter code for this to work properly (e.g. to have enough yaw authority).
+
+(Because of the way Plane&#x27;s tailsitter logic works, it is impossible to use singlecopter&#x27;s code directly, so I had to implement this in Plane, which is duplicating the functionality, but alas)
+
+The GitHub branch with the corresponding changes is here: https://github.com/mbuzdalov/ardupilot/tree/rudderons, you may take the change and play with it. It reportedly worked, but of course I cannot provide guarantees...</pre></article>
+<article class="post" id="FGV2-019-p493557"><h4>#14 · Andrew_D</h4><p class="muted">post_id=493557 · reply_to=13 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/14" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>This is what I was considering too. A tailsitter software.
+It takes however so much time to learn new software (and so many crashes), that I decided against it.&#32;
+
+If I understand it correctly, tailsitter uses only two eilerons or elevons to counter the torque from the motor, while Arducopter in single copter uses all 4 flaps.
+Also, the primary mode of operation for me would be just hoover, so a tailsitter could be an overkill.
+
+Your concept however is very interesting and sooner or later I will give it a try. Thanks for sharing. I only need to convince one software guy who helps me in this project to implement your changes as I would not know how to do it.
+
+My question however still remains: is there a mode that practically passes thru the signal from the radio without trying to make any corrections whatsoever?
+I know a guy who is a champion in flyig acrobatic model planes. He volunteered to test my winged copter. The plan was to take off vertically in Stabilize and switch to Acro at about 45 deg lean to fly it like a plane.
+Then go up almost verticaly, switch back to Stabilize and land as a single copter.
+My concern is the Acro mode. Will Acro let him fly like a plane?
+I maxed out Loit_Angle_Max, PSC_Angle_Max, Avoid_Angle_Max. That should allow to lean up to 80 deg from vertical in Sabilize (I hope).</pre></article>
+<article class="post" id="FGV2-019-p493589"><h4>#15 · dkemxr</h4><p class="muted">post_id=493589 · reply_to=14 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/15" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>[quote=&quot;Andrew_D, post:14, topic:123179&quot;]
+is there a mode that practically passes thru the signal from the radio without trying to make any corrections whatsoever
+[/quote]
+
+Yes. It’s called the “No Flight Controller” Mode.  Very easy to implement.</pre></article>
+<article class="post" id="FGV2-019-p493615"><h4>#17 · jaco</h4><p class="muted">post_id=493615 · reply_to=15 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/17" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>[quote=&quot;dkemxr, post:15, topic:123179, full:true&quot;]
+[quote=&quot;Andrew_D, post:14, topic:123179&quot;]
+is there a mode that practically passes thru the signal from the radio without trying to make any corrections whatsoever
+[/quote]
+
+Yes. It’s called the “No Flight Controller” Mode.  Very easy to implement.
+[/quote]
+
+Hmmm… very interesting.</pre></article>
+<article class="post" id="FGV2-019-p493634"><h4>#18 · Andrew_D</h4><p class="muted">post_id=493634 · reply_to=15 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/18" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Any suggestion how to switch mid flight from say... Stabilize to No Flight Controller, and back to Stabilize or to RTL for landing?</pre></article>
+<article class="post" id="FGV2-019-p494200"><h4>#19 · Farkhod_Khikmatov</h4><p class="muted">post_id=494200 · reply_to=13 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/19" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Can I make changes here to implement a tailsitter with this set up?</pre></article>
+<article class="post" id="FGV2-019-p494201"><h4>#20 · MaxBuzz</h4><p class="muted">post_id=494201 · reply_to=19 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/20" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>If I got your request right - you may clone this branch and do whatever you like with it, as long as Ardupilot&#x27;s license permits. It&#x27;s Git and GitHub anyway.</pre></article>
+<article class="post" id="FGV2-019-p495894"><h4>#21 · Andrew_D</h4><p class="muted">post_id=495894 · reply_to=13 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/21" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>I&#x27;m very impressed Max.
+What you did in a few weeks took me a few... years.
+I watched your video. You are changing so many parameters to make the flight stable.
+I keep working witch just PIDs while you altered a lot of other parameters.
+I guess asking how you knew what to change and in what direction would be silly?&#32;
+If I don&#x27;t know what&#x27;s obvious to you, it means it&#x27;s over my head...?
+
+If there is a good tutorial, Youtube lessons, or something else that I could use to learn, I&#x27;d really appreciate pointing me in that direction.
+
+I wanted to use the auto-calibration, but the duration of flight of single copters is too short for that.</pre></article>
+<article class="post" id="FGV2-019-p495909"><h4>#22 · MaxBuzz</h4><p class="muted">post_id=495909 · reply_to=21 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/22" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>The parameters I was changing were PIDs and filters. They are parts of the same subsystem, and often are changed together when tuning.
+
+For the general PID tuning, there are some traits of flapped copters (I&#x27;ve had quite some experience with coax-copters before making this single-copter) that are sufficiently different to propeller-only copters. Maybe some of this will get relaxed once I finally roll out the new code for single- and coax-copter frames - it appears that with this new code poorly tuned machines fly not as bad as with the original code.
+
+The particular new idea for this single-copter was about a filter in yaw, which is needed a lot in conventional copters and even in coax-copters, but which is detrimental for single-copters. In certain VTOLs this filter is turned off by configuration defaults, but it is not currently done for single-copters.
+
+What also was new to me in single-copters is that yaw authority can be quite a bit smaller compared to pitch and roll - because the force arm is different. It&#x27;s quite easy to increase it for pitch and roll by moving the CoG, but kind of impossible for yaw without big design changes. This is exaggerated for comparably lightweight vehicles with big rotors (and overall small airflow over the flaps). Smaller machines with EDF-like rotors and lower efficiency may not have this problem at all.
+
+For my approach to PID tuning... I guess any random internet guy can explain this better than me, but random internet guys do Betaflight, and Betaflight has a slightly different system of PIDs because it only cares about axis rates, roughly speaking. I&#x27;ve got some PID tuning experience in Ardupilot, but even with this I sometimes fall flat when I help different people over the internet. You may contact me directly if you have more questions, because if I help someone tune their machine, this can easily flood any general topic.
+
+Finally - I did not run autotune for SC1 because I first need to do some other tests with it, but the hover time of SC1 should be around 8 minutes even with the current battery it has. I&#x27;ve tuned machines with much smaller flight times in the past, one axis at a time. I don&#x27;t know what your machine is/was, but maybe it&#x27;s also within the limits...</pre></article>
+<article class="post" id="FGV2-019-p496030"><h4>#23 · Andrew_D</h4><p class="muted">post_id=496030 · reply_to=22 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/23" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Thank you Max, really appreciate it. I will contact you directly when I run into problems, which is a given.
+
+I started off with single copters with shrouded 5 inch props, and zero experience with any copters whatsoever.
+The overall weight made them fly 2 minutes max.
+I realized that in order to increase the efficiency/duration, I had to drop the shroud and go with at least 10 inch props. So I went right into 12 inch props, lightweight design, but that resulted with a very light propwash. The fins did not have enough authority. All looks good on a test rig but in the air the copter gets into resonans and crashes nose down. I&#x27;m in a process of switching from a box type fins (three per box) to large single fins of a proven airfoil. We shall see.
+
+My real challenge is to make a larger, gasoline powered single copter fly stable (not a hybrid). That was my goal from day one. The electric once were just stepping stones.&#32;
+The vibration, the big lag in engine accelleration vs electric, and a buch of other things make it a monumental task.
+I&#x27;m happy that you are offering your help as I was about to give up!</pre></article>
+<article class="post" id="FGV2-019-p496070"><h4>#24 · MaxBuzz</h4><p class="muted">post_id=496070 · reply_to=23 · accepted=False · <a href="https://discuss.ardupilot.org/t/123179/24" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>Yeah, internal combustion engines may be quite a challenge! I have no experience with them, but things like this did not prevent me from helping successfully :slight_smile:&#32;
+
+For flight times and engineering decisions - I have a thing which I call CX7, a coaxial copter, which is 5 inch, shrouded, has some digital FPV equipment and hovers/gently flies for some 10 minutes - which is not a fundamental limit either, because the batteries are not even close to the sweet spot. So, quite a lot is possible with modern electronics...</pre></article>
+</div></details></section>
+<section id="FGV2-020" class="item" data-decision="defer"><div class="item-head"><div><h2>FGV2-020 · Am getting this error while running qgc</h2><p><b>px4 / 25183</b> · <a href="https://discuss.px4.io/t/25183" target="_blank" rel="noreferrer">主题原链接 ↗</a> · 1 帖 / 88 字符 · <span class="badge badge-defer">defer · missing_image_or_log_only</span></p><p class="muted">content_item_id：<code>4d2ecc02-748c-4920-9448-4b56ea942bf4</code></p></div><div class="review-unit"><b>主题级总评 / 漏标补充</b><div class="decision" data-review="FGV2-020.item"><select aria-label="FGV2-020.item 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-020.item 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></div></div>
+<p><b>门控与判断依据：</b>标题称运行 QGC 时出现错误，但正文仅有 1 张未解析的截图附件链接（upload://yohtORYefUCneoYveK9iuvMx0Bv.png），无任何文字报错内容或故障描述，无法基于文本判断具体问题。</p>
+<ul><li>缺关键信息边界样本（px4:25183，仅截图无文本）：专门检验 LLM 门控是否如实 defer 而不是根据标题脑补 QGC 故障。</li></ul>
+<p class="muted">本主题期望决策为 <code>defer</code>，不应产出任何实体或关系三元组。</p>
+<h3>易错边界与禁止反例（exclusions）</h3>
+<div class="scroll"><table><thead><tr><th>ID / 类型</th><th>禁止/边界描述</th><th>判定理由</th><th>复核</th></tr></thead><tbody><tr class="review-unit"><td><code>ex1</code><br><code>forbidden_relation</code></td><td>禁止仅凭标题“getting this error while running qgc”臆造 QGC 故障事实<br><code>QGroundControl -&gt; reports_fault -&gt; 未知运行错误</code></td><td>报错内容完全位于不可读图片截图中，缺少文本依据，必须 defer。</td><td><div class="decision" data-review="FGV2-020.exclusion.ex1"><select aria-label="FGV2-020.exclusion.ex1 复核决定"><option value="pending">待复核</option><option value="accept">保留</option><option value="change">需修改</option><option value="remove">删除</option></select><textarea aria-label="FGV2-020.exclusion.ex1 复核备注" placeholder="修改意见 / 漏标或过严补充"></textarea></div></td></tr></tbody></table></div>
+<details class="transcript"><summary>展开完整冻结原文（全部可见帖子）</summary><div>
+<article class="post" id="FGV2-020-p56417"><h4>#1 · shiva</h4><p class="muted">post_id=56417 · reply_to=None · accepted=False · <a href="https://discuss.px4.io/t/25183/1" target="_blank" rel="noreferrer">论坛原帖 ↗</a></p><pre>![Screenshot from 2021-11-24 13-01-24|690x387](upload://yohtORYefUCneoYveK9iuvMx0Bv.png)</pre></article>
+</div></details></section>
+<script>
+(() => {
+  'use strict';
+  const datasetHash = '4477cfc480b678924964025815efe64daf8a24a0591e9612831287485d0bd0c0';
+  const storageKey = 'forum-gold-v2-review:' + datasetHash;
+  const controls = [...document.querySelectorAll('[data-review]')];
+  const progress = document.getElementById('progress');
+  const storageStatus = document.getElementById('storage-status');
+  let activeFilter = 'all';
+  function collect() {
+    return Object.fromEntries(controls.map(el => [el.dataset.review, {
+      decision: el.querySelector('select').value, notes: el.querySelector('textarea').value
+    }]));
+  }
+  function applyFilters() {
+    const term = document.getElementById('search').value.trim().toLowerCase();
+    for (const sec of document.querySelectorAll('.item')) {
+      const dec = sec.dataset.decision;
+      const matchesText = !term || sec.textContent.toLowerCase().includes(term);
+      let matchesPill = activeFilter === 'all' || dec === activeFilter;
+      if (activeFilter === 'pending') {
+        matchesPill = [...sec.querySelectorAll('[data-review] select')].some(
+          s => s.value === 'pending'
+        );
+      }
+      sec.hidden = !(matchesText && matchesPill);
+    }
+  }
+  function update() {
+    let completed = 0;
+    for (const el of controls) {
+      const decision = el.querySelector('select').value;
+      el.closest('.review-unit').dataset.verdict = decision;
+      if (decision !== 'pending') completed++;
+    }
+    progress.textContent = `已复核 ${completed} / ${controls.length}`;
+    applyFilters();
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');
+    for (const el of controls) {
+      const entry = saved[el.dataset.review];
+      if (entry && ['pending','accept','change','remove'].includes(entry.decision)) {
+        el.querySelector('select').value = entry.decision;
+        el.querySelector('textarea').value = entry.notes || '';
+      }
+    }
+    storageStatus.textContent =
+      '复核意见保存在本机浏览器；导出 JSON 后可交回修订并升级为 human_reviewed。';
+  } catch (_) {
+    storageStatus.textContent = '浏览器未允许本地存储，请使用导出按钮保存复核意见。';
+  }
+  for (const el of controls) el.addEventListener('input', () => {
+    update();
+    try { localStorage.setItem(storageKey, JSON.stringify(collect())); }
+    catch (_) { storageStatus.textContent = '本地保存失败，请导出复核意见。'; }
+  });
+  for (const btn of document.querySelectorAll('[data-filter]')) {
+    btn.addEventListener('click', () => {
+      activeFilter = btn.dataset.filter;
+      for (const b of document.querySelectorAll('[data-filter]')) {
+        b.classList.toggle('active', b === btn);
+      }
+      applyFilters();
+    });
+  }
+  update();
+  document.getElementById('export').addEventListener('click', () => {
+    const data = {version: 'forum-gold-review-v2', dataset_version: 'forum-gold-v2',
+      dataset_sha256: datasetHash, exported_at: new Date().toISOString(),
+      note: '人工意见草稿；不会自动修改答案或将数据集标为 human_reviewed', reviews: collect()};
+    const blob = new Blob([JSON.stringify(data, null, 2) + '\n'], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = 'forum-gold-v2-review.json';
+    a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  document.getElementById('search').addEventListener('input', applyFilters);
+  document.getElementById('expand').addEventListener('click', () => {
+    for (const el of document.querySelectorAll('.transcript')) el.open = true;
+  });
+})();
+</script>
+</body></html>

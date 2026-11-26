@@ -1,4 +1,4 @@
-"""Native forum leases/checkpoints and shared KG activation in one Neo4j transaction."""
+"""Forum build control state (FGTopic/FGBuild) and atomic shared KG activation."""
 
 import json
 import time
@@ -9,11 +9,10 @@ from app.services.knowledge_graph import storage as shared
 from app.services.knowledge_graph.schema import digest, encode
 from app.services.video_graph.material import LeaseLostError
 
-from .projection import LABELS, compile_output
+from .projection import compile_output
 from .source import Material
 
 LEASE_MS = 300_000
-EDGE_TYPES = {"REPLIES_TO", "QUOTES", "HAS_SPAN", "STATES", "IN_CASE", "EVALUATES"}
 
 
 def now_ms():
@@ -32,7 +31,7 @@ class ForumGraphStore(Neo4jStore):
     def initialize(self):
         shared.initialize(self.driver, self.database)
         with self.transaction() as tx:
-            for label in ("FGTopic", "FGBuild", *LABELS):
+            for label in ("FGTopic", "FGBuild"):
                 tx.run(
                     f"CREATE CONSTRAINT {label.lower()}_id IF NOT EXISTS "
                     f"FOR (n:{label}) REQUIRE n.id IS UNIQUE"
@@ -75,7 +74,7 @@ class ForumGraphStore(Neo4jStore):
                 ).single()
                 if row:
                     inherited = json.loads(row["output"])
-            output = {key: inherited.get(key, {}) for key in ("assessments", "windows", "requests")}
+            output = {key: inherited.get(key, {}) for key in ("extraction", "requests")}
             row = tx.run(
                 "MATCH(s:FGTopic {id:$sid}) MERGE(b:FGBuild {id:$bid}) "
                 "ON CREATE SET b.source_id=$sid,b.fingerprint=$fingerprint,b.policy=$policy,"
@@ -207,39 +206,23 @@ class ForumGraphStore(Neo4jStore):
                     tx, "forum", material.external_id, withdrawn=True, clear_active=True
                 )
 
-    def publish(self, material, windows, policy, build_id, token, output):
+    def publish(self, material, policy, build_id, token, output, *, max_topic_chars=12000):
         if output.get("material"):
             frozen = Material.model_validate(output["material"])
             if frozen.fingerprint == material.fingerprint:
                 material = frozen
-        rows, publication = compile_output(material, windows, output, policy, build_id)
+        publication = compile_output(
+            material, output, policy, build_id, max_topic_chars=max_topic_chars
+        )
         complete = {
             **output,
             "material": material.model_dump(),
-            "native_hash": digest(rows),
             "publication_hash": publication.payload_hash,
         }
         with self.transaction() as tx:
             build = self.lease(tx, material.source_id, build_id, token)
             if build["fingerprint"] != material.fingerprint or build["policy"] != policy:
                 raise LeaseLostError("发布材料与目标不一致")
-            for label in LABELS:
-                count = tx.run(
-                    f"UNWIND $rows AS row MATCH(b:FGBuild {{id:$bid}}) "
-                    f"MERGE(n:{label} {{id:row.id}}) ON CREATE SET n.data_json=row.data "
-                    "WITH b,n,row WHERE n.data_json=row.data "
-                    "MERGE(b)-[:HAS_NATIVE]->(n) RETURN count(*) AS n",
-                    bid=build_id,
-                    rows=[dict(id=r["id"], data=encode(r["data"])) for r in rows["nodes"][label]],
-                ).single()["n"]
-                if count != len(rows["nodes"][label]):
-                    raise ValueError("已存在的原生投影内容不一致，拒绝激活")
-            for kind in EDGE_TYPES:
-                tx.run(
-                    "UNWIND $rows AS row MATCH(a {id:row.start}),(z {id:row.end}) "
-                    f"MERGE(a)-[r:{kind} {{id:row.id}}]->(z)",
-                    rows=[e for e in rows["edges"] if e["kind"] == kind],
-                ).consume()
             shared.publish(tx, publication)
             tx.run(
                 "MATCH(s:FGTopic {id:$sid}),(b:FGBuild {id:$bid}) "
@@ -288,6 +271,18 @@ class ForumGraphStore(Neo4jStore):
                 tx, "forum", state["external_id"], withdrawn=True, clear_active=True
             )
 
+    def release_lease(self, source_id, build_id, token):
+        """Return an interrupted in-flight build back to pending if our token still holds it."""
+        with self.transaction() as tx:
+            tx.run(
+                "MATCH(b:FGBuild {id:$bid}) "
+                "WHERE b.source_id=$sid AND b.status='running' AND b.token=$token "
+                "SET b.status='pending',b.token=null,b.lease_until=null",
+                sid=source_id,
+                bid=build_id,
+                token=token,
+            ).consume()
+
     def known(self):
         return self.read(
             "MATCH(s:FGTopic) OPTIONAL MATCH(b:FGBuild {id:s.desired_build_id}) "
@@ -295,27 +290,9 @@ class ForumGraphStore(Neo4jStore):
             "s.withdrawn AS withdrawn,s.fingerprint AS fingerprint,"
             "s.desired_build_id AS desired_build_id,s.active_build_id AS active_build_id,"
             "s.forum AS forum,b.status AS status,b.lease_until AS lease_until,"
-            "s.update_first_seen AS update_first_seen,s.update_last_seen AS update_last_seen,"
-            "s.observed_fingerprint AS observed_fingerprint"
+            "b.policy AS policy,s.update_first_seen AS update_first_seen,"
+            "s.update_last_seen AS update_last_seen,s.observed_fingerprint AS observed_fingerprint"
         )
-
-    def native_rows(self, build_id):
-        nodes = {}
-        for label in LABELS:
-            nodes[label] = [
-                dict(id=r["n"]["id"], data=json.loads(r["n"]["data_json"]))
-                for r in self.read(
-                    f"MATCH(:FGBuild {{id:$bid}})-[:HAS_NATIVE]->" f"(n:{label}) RETURN n",
-                    bid=build_id,
-                )
-            ]
-        edges = self.read(
-            "MATCH(b:FGBuild {id:$bid})-[:HAS_NATIVE]->(a)-[r]->(z) "
-            "WHERE (b)-[:HAS_NATIVE]->(z) RETURN r.id AS id,type(r) AS kind,"
-            "a.id AS start,z.id AS end",
-            bid=build_id,
-        )
-        return dict(nodes=nodes, edges=edges)
 
     def source_material(self, source_id):
         row = self.active(source_id)

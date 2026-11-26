@@ -34,6 +34,9 @@ class Settings(LLMSettings):
     forum_graph_max_wait_seconds: int = Field(
         default=1800, ge=1, le=86400, alias="FORUM_GRAPH_MAX_WAIT_SECONDS"
     )
+    forum_graph_max_topic_chars: int = Field(
+        default=12000, ge=500, le=64000, alias="FORUM_GRAPH_MAX_TOPIC_CHARS"
+    )
     forum_graph_artifacts_dir: Path = Field(
         default=Path("data/forum_graph_runs"), alias="FORUM_GRAPH_ARTIFACTS_DIR"
     )

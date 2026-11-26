@@ -1,10 +1,25 @@
-"""Strict model contracts. Assessment is a separate mandatory gate, never extraction."""
+"""Strict topic-level forum v2 model contracts and frozen forum-gold-v1 types."""
 
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.video_graph import Assertion, EntityType
+
+FORUM_PREDICATES = (
+    "reports_fault",
+    "mitigates",
+    "connected_to",
+    "compatible_with",
+    "applied_to",
+)
+ForumPredicate = Literal[
+    "reports_fault",
+    "mitigates",
+    "connected_to",
+    "compatible_with",
+    "applied_to",
+]
 
 
 class Record(BaseModel):
@@ -24,6 +39,80 @@ def _coerce_string_map(value):
         )
         for k, v in value.items()
     }
+
+
+class TopicEntity(Record):
+    key: str = Field(min_length=1, max_length=80)
+    canonical_name: str = Field(min_length=1, max_length=255)
+    entity_type: EntityType
+    scope: Literal["global", "topic"] = "global"
+
+
+class TopicRelation(Record):
+    key: str = Field(min_length=1, max_length=80)
+    subject: str = Field(min_length=1, max_length=80)
+    predicate: ForumPredicate
+    object: str = Field(min_length=1, max_length=80)
+    summary: str = Field(min_length=4, max_length=400)
+    qualifiers: dict[str, str] = Field(default_factory=dict, max_length=8)
+
+    @field_validator("qualifiers", mode="before")
+    @classmethod
+    def coerce_qualifiers(cls, value):
+        return _coerce_string_map(value)
+
+    @model_validator(mode="after")
+    def distinct_endpoints(self):
+        if self.subject == self.object:
+            raise ValueError("关系主语与客体不能相同")
+        return self
+
+
+class TopicExtraction(Record):
+    uav_technical_related: bool
+    has_graph_value: bool
+    decision: Literal["extract", "skip", "defer"]
+    reason_code: Literal[
+        "technical_information",
+        "unrelated",
+        "no_usable_information",
+        "unparsed_attachment",
+        "topic_too_long",
+    ]
+    reason: str = Field(min_length=1, max_length=1000)
+    entities: list[TopicEntity] = Field(default_factory=list, max_length=12)
+    relations: list[TopicRelation] = Field(default_factory=list, max_length=3)
+
+    @model_validator(mode="after")
+    def gate(self):
+        if self.decision == "extract" and not (
+            self.uav_technical_related is True
+            and self.has_graph_value is True
+            and self.entities
+            and self.relations
+        ):
+            raise ValueError("抽取须同时通过相关性与价值判断，且包含实体与关系")
+        if self.decision == "skip" and (
+            not (self.uav_technical_related is False or self.has_graph_value is False)
+            or self.relations
+        ):
+            raise ValueError("不能跳过有效关系或尚未确定无关/无价值的主题")
+        if self.decision == "defer" and self.relations:
+            raise ValueError("暂缓主题不应输出关系三元组")
+        return self
+
+
+class Decision(Record):
+    key: str = Field(min_length=1, max_length=80)
+    accept: bool
+    reason: str = Field(min_length=1, max_length=1500)
+
+
+class Review(Record):
+    decisions: list[Decision] = Field(max_length=32)
+
+
+# --- Legacy v1 / source span & frozen forum-gold-v1 dataset models ---
 
 
 class Span(Record):
@@ -115,16 +204,6 @@ class EntityCandidate(Record):
 class Entities(Record):
     cases: list[Case] = Field(default_factory=list, max_length=12)
     entities: list[EntityCandidate] = Field(default_factory=list, max_length=48)
-
-
-class Decision(Record):
-    key: str
-    accept: bool
-    reason: str = Field(min_length=1, max_length=1500)
-
-
-class Review(Record):
-    decisions: list[Decision] = Field(max_length=160)
 
 
 Act = Literal[

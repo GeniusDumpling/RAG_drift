@@ -26,8 +26,11 @@ def create_plan(
     store: Any,
     content_ids: list[uuid.UUID] | None = None,
     include_current: bool = False,
+    unbuilt_only: bool = False,
 ) -> dict[str, Any]:
     items, counts = [], {"scanned": 0, "current": 0, "withdrawn": 0}
+    if unbuilt_only:
+        counts["skipped_built"] = 0
     with Session(engine) as session:
         query = select(ContentItem.id).where(ContentItem.item_type == "video_description")
         if content_ids:
@@ -48,8 +51,11 @@ def create_plan(
             )
             if current:
                 counts["current"] += 1
-                if not include_current:
+                if unbuilt_only or not include_current:
                     continue
+            elif unbuilt_only and state.get("active_id"):
+                counts["skipped_built"] += 1
+                continue
             items.append(
                 {
                     "content_id": str(content_id),
@@ -59,6 +65,8 @@ def create_plan(
                     "baseline_version": state.get("version"),
                     "reason": "already_current"
                     if current
+                    else "unbuilt"
+                    if not state.get("active_id")
                     else "version_changed"
                     if state.get("version") != version
                     else "incomplete_or_changed",
@@ -84,6 +92,7 @@ def create_plan(
         "format_version": 1,
         "created_at": datetime.now(UTC).isoformat(),
         "target_version": version,
+        "unbuilt_only": unbuilt_only,
         "counts": {**counts, "candidates": len(items)},
         "items": items,
     }

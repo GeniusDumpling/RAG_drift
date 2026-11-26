@@ -96,6 +96,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                 required=True,
                 help="固定回补范围、材料指纹和目标版本的 JSON 清单",
             )
+        if name in {"plan-backfill", "pipeline"}:
+            command.add_argument(
+                "--unbuilt-only",
+                action="store_true",
+                help="仅选择尚未有任何有效图谱构建的新视频，跳过已构建的旧版和当前版视频",
+            )
         if name == "pipeline":
             command.add_argument("--report", type=Path, required=True, help="完整管线的验证报告")
         if name in {"backfill", "pipeline"}:
@@ -214,13 +220,20 @@ def main(argv: list[str] | None = None) -> int:
                 batch_size=args.batch_size,
                 retry_failed=args.retry_failed or args.retry_partial,
                 dry_run=args.dry_run,
+                unbuilt_only=args.unbuilt_only,
             ):
                 emit(event)
                 if event.get("stage") == "pipeline_summary":
                     final_status = event.get("status")
             return 0 if args.dry_run or final_status == "success" else 1
         if args.command == "plan-backfill":
-            plan = create_plan(engine, version, store=store, content_ids=args.content_id)
+            plan = create_plan(
+                engine,
+                version,
+                store=store,
+                content_ids=args.content_id,
+                unbuilt_only=args.unbuilt_only,
+            )
             save_plan(args.manifest, plan)
             emit(
                 {

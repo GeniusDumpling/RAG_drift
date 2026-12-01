@@ -64,10 +64,79 @@ def normalized_box(rect, page):
     ]
 
 
-def prepare(selection_path, output, *, source_root=None):
+def extract_page_lines(page, page_id):
+    lines = []
+    for block in page.get_text("dict")["blocks"]:
+        for line in block.get("lines", []):
+            text = "".join(s["text"] for s in line["spans"])
+            if text.strip():
+                lines.append(
+                    dict(
+                        id=f"{page_id}:l{len(lines)}",
+                        text=text,
+                        bbox=normalized_box(line["bbox"], page.rect),
+                    )
+                )
+    return lines
+
+
+def extract_page_regions(page, root, bundle, page_id):
+    from tools.drone_documents.geometry import _merge_boxes
+
+    width, height = page.rect.width, page.rect.height
+    drawings = page.get_drawings()
+    # These official diagrams contain tens of thousands of vector paths.
+    # Bounded native clustering preserves them instead of treating only
+    # embedded bitmap objects as pictures.
+    fallback = len(drawings) > 80000
+    vectors = (
+        page.cluster_drawings(drawings=drawings)
+        if not fallback
+        else [pymupdf_rect(0, height * i / 4, width, height * (i + 1) / 4) for i in range(4)]
+    )
     import pymupdf
 
-    from tools.drone_documents.geometry import _merge_boxes
+    boxes = _merge_boxes(
+        [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()] + vectors, page.rect
+    )
+    regions = []
+    for box in boxes:
+        box = (box + (-6, -6, 6, 6)) & page.rect
+        area = box.get_area() / page.rect.get_area()
+        if area < 0.008 or area > 0.88 or box.y1 < height * 0.05 or box.y0 > height * 0.95:
+            continue
+        crop = add_asset(
+            root,
+            page.get_pixmap(
+                matrix=pymupdf.Matrix(
+                    min(2, 1500 / max(box.width, box.height)),
+                    min(2, 1500 / max(box.width, box.height)),
+                ),
+                clip=box,
+                alpha=False,
+            ).tobytes("png"),
+            ".png",
+            "image/png",
+        )
+        bundle["assets"][crop["id"]] = crop
+        regions.append(
+            dict(
+                id=f"{page_id}:r{len(regions)}",
+                bbox=normalized_box(box, page.rect),
+                asset_id=crop["id"],
+            )
+        )
+    return regions, fallback
+
+
+def pymupdf_rect(x0, y0, x1, y1):
+    import pymupdf
+
+    return pymupdf.Rect(x0, y0, x1, y1)
+
+
+def prepare(selection_path, output, *, source_root=None):
+    import pymupdf
 
     root, source_root = Path(output), Path(source_root or Path.cwd())
     selection = read_json(selection_path)
@@ -124,66 +193,8 @@ def prepare(selection_path, output, *, source_root=None):
                     "image/png",
                 )
                 bundle["assets"][full["id"]] = full
-                lines = []
-                for block in page.get_text("dict")["blocks"]:
-                    for line in block.get("lines", []):
-                        text = "".join(s["text"] for s in line["spans"])
-                        if text.strip():
-                            lines.append(
-                                dict(
-                                    id=f"{page_id}:l{len(lines)}",
-                                    text=text,
-                                    bbox=normalized_box(line["bbox"], page.rect),
-                                )
-                            )
-                drawings = page.get_drawings()
-                # These official diagrams contain tens of thousands of vector paths.
-                # Bounded native clustering preserves them instead of treating only
-                # embedded bitmap objects as pictures.
-                fallback = len(drawings) > 80000
-                vectors = (
-                    page.cluster_drawings(drawings=drawings)
-                    if not fallback
-                    else [
-                        pymupdf.Rect(0, height * i / 4, width, height * (i + 1) / 4)
-                        for i in range(4)
-                    ]
-                )
-                boxes = _merge_boxes(
-                    [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()] + vectors, page.rect
-                )
-                regions = []
-                for box in boxes:
-                    box = (box + (-6, -6, 6, 6)) & page.rect
-                    area = box.get_area() / page.rect.get_area()
-                    if (
-                        area < 0.008
-                        or area > 0.88
-                        or box.y1 < height * 0.05
-                        or box.y0 > height * 0.95
-                    ):
-                        continue
-                    crop = add_asset(
-                        root,
-                        page.get_pixmap(
-                            matrix=pymupdf.Matrix(
-                                min(2, 1500 / max(box.width, box.height)),
-                                min(2, 1500 / max(box.width, box.height)),
-                            ),
-                            clip=box,
-                            alpha=False,
-                        ).tobytes("png"),
-                        ".png",
-                        "image/png",
-                    )
-                    bundle["assets"][crop["id"]] = crop
-                    regions.append(
-                        dict(
-                            id=f"{page_id}:r{len(regions)}",
-                            bbox=normalized_box(box, page.rect),
-                            asset_id=crop["id"],
-                        )
-                    )
+                lines = extract_page_lines(page, page_id)
+                regions, fallback = extract_page_regions(page, root, bundle, page_id)
                 document["pages"][str(number)] = dict(
                     id=page_id,
                     number=number,

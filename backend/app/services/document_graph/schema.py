@@ -66,8 +66,10 @@ class Fact(BaseModel):
             raise ValueError("关系对象与属性/状态/指令值必须且只能给一个")
         if self.predicate == "has_parameter" and (not self.attribute or self.value is None):
             raise ValueError("参数事实需要参数名与原文值")
-        if self.predicate == "indicates" and (not self.led_pattern or not self.operating_state):
-            raise ValueError("灯态事实必须区分操作状态与四灯模式")
+        if bool(self.led_pattern) != bool(self.operating_state):
+            raise ValueError("灯态事实必须同时提供操作状态与四灯模式")
+        if (self.led_pattern or self.operating_state) and self.predicate != "indicates":
+            raise ValueError("仅灯态事实可携带四灯模式或操作状态")
         if self.led_pattern and not any(e.region_ids for e in self.evidence):
             raise ValueError("灯态模式必须有图片证据")
         if self.predicate in {"has_parameter", "indicates", "instruction"} and self.object:

@@ -39,6 +39,7 @@ import type {
   VideoGraphOverview,
   VideoGraphStatus,
   ForumGraphEvidence,
+  DocumentGraphEvidence,
 } from './types';
 
 export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
@@ -76,6 +77,45 @@ export function getForumGraph(params: VideoGraphParams = {}): Promise<VideoGraph
 
 export function getForumGraphEvidence(factId: string, params: { limit?: number; offset?: number } = {}): Promise<Page<ForumGraphEvidence>> {
   return request(buildPath(`/forum-graph/facts/${encodeURIComponent(factId)}/evidence`, params));
+}
+
+export async function getDocumentGraphOverview(): Promise<VideoGraphOverview> {
+  const value = await request<{
+    manuals: number;
+    active_manuals: number;
+    entities: number;
+    facts: number;
+    evidence: number;
+    builds: Record<string, number>;
+    unavailable_manuals: number;
+  }>('/document-graph/overview');
+  return {
+    videos: value.manuals,
+    active_videos: value.active_manuals,
+    entities: value.entities,
+    relations: value.facts,
+    evidence: value.evidence,
+    builds: value.builds,
+    partial_videos: value.unavailable_manuals,
+  };
+}
+
+export function searchDocumentGraphEntities(
+  q: string,
+  entity_type?: string,
+): Promise<Page<{ id: string; name: string; entity_type: string }>> {
+  return request(buildPath('/document-graph/entities', { q, entity_type, limit: 50, offset: 0 }));
+}
+
+export function getDocumentGraph(params: VideoGraphParams = {}): Promise<VideoGraphData> {
+  return request(buildPath('/document-graph/graph', params));
+}
+
+export function getDocumentGraphEvidence(
+  factId: string,
+  params: { limit?: number; offset?: number } = {},
+): Promise<Page<DocumentGraphEvidence>> {
+  return request(buildPath(`/document-graph/facts/${encodeURIComponent(factId)}/evidence`, params));
 }
 
 export function searchVideoGraphEntities(q: string, entity_type?: string): Promise<Page<{ id: string; name: string; entity_type: string }>> {

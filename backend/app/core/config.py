@@ -64,6 +64,13 @@ class Settings(LLMSettings):
     document_graph_neo4j_database: str = Field(
         default="neo4j", alias="DOCUMENT_GRAPH_NEO4J_DATABASE"
     )
+    document_graph_qdrant_url: str | None = Field(default=None, alias="DOCUMENT_GRAPH_QDRANT_URL")
+    document_graph_qdrant_collection: str = Field(
+        default="document_graph_semantic_bge_m3_v1", alias="DOCUMENT_GRAPH_QDRANT_COLLECTION"
+    )
+    document_graph_display_source_id: str | None = Field(
+        default=None, alias="DOCUMENT_GRAPH_DISPLAY_SOURCE_ID"
+    )
     document_artifacts_source_root: Path | None = Field(
         default=None, alias="DOCUMENT_ARTIFACTS_SOURCE_ROOT"
     )

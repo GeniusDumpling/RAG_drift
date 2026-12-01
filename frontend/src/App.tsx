@@ -31,7 +31,12 @@ import { VideoGraphPage } from './pages/VideoGraphPage';
 type View = 'Dashboard' | 'Sources' | 'Runs' | 'Search' | 'Answer' | 'Content' | 'Database' | 'Literature' | 'Supplier' | 'VideoGraph' | 'Drones';
 
 const USER_NAV_ITEMS: View[] = ['Dashboard', 'Search', 'Answer', 'Drones', 'Supplier', 'Literature', 'VideoGraph'];
-const GRAPH_SOURCE = import.meta.env.VITE_GRAPH_SOURCE === 'forum' ? 'forum' : 'video';
+const GRAPH_SOURCE: 'video' | 'forum' | 'document' =
+  import.meta.env.VITE_GRAPH_SOURCE === 'document'
+    ? 'document'
+    : import.meta.env.VITE_GRAPH_SOURCE === 'forum'
+      ? 'forum'
+      : 'video';
 const ADMIN_NAV_ITEMS: View[] = ['Sources', 'Runs', 'Content', 'Database'];
 
 const NAV_ICONS: Record<View, LucideIcon> = {
@@ -55,7 +60,12 @@ const NAV_LABELS: Record<View, string> = {
   Drones: '无人机信息',
   Supplier: '供应链',
   Literature: '文献研究',
-  VideoGraph: GRAPH_SOURCE === 'forum' ? '论坛知识图谱' : '视频知识图谱',
+  VideoGraph:
+    GRAPH_SOURCE === 'document'
+      ? '文档知识图谱'
+      : GRAPH_SOURCE === 'forum'
+        ? '论坛知识图谱'
+        : '视频知识图谱',
   Sources: '数据源',
   Runs: '运行记录',
   Content: '内容详情',

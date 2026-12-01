@@ -46,6 +46,8 @@ API_PATH_PREFIXES = (
     "/document-library",
     "/ifixit-media",
     "/drones",
+    "/document-graph",
+    "/forum-graph",
     "/video-graph",
     "/knowledge-graph",
     "/docs",

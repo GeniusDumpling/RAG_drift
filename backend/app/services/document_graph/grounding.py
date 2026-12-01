@@ -95,7 +95,9 @@ def validate_fact(bundle, case, fact, keys, measurements=None, sections=None):
             raise ValueError("参数值不能定位到引用的原文行")
         if normalized(fact.attribute) not in normalized(text):
             raise ValueError("参数名不能定位到引用的原文行")
-    if fact.predicate == "indicates":
+    if fact.predicate == "indicates" and (case.get("kind") == "led_states" or fact.led_pattern):
+        if not fact.led_pattern or not fact.operating_state:
+            raise ValueError("电池灯态表事实必须区分操作状态与四灯模式")
         if not pictures:
             raise ValueError("灯态图形不能用纯文本引用替代")
         # A LED value must be in the same drawn table, not merely on the page.

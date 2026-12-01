@@ -119,3 +119,28 @@ uv run python scripts/evaluate_document_graph_gold.py \
 单元测试与隔离 Neo4j 测试使用合成模型响应验证存储、恢复、回读和篡改检测，不用于宣称模型质量。真实模型评测另存请求缓存、结果、对照报告与 usage。Neo4j 测试仅接受 `DOCUMENT_GRAPH_TEST_NEO4J_URI=bolt://localhost:45969`，会重置该隔离数据库，不能指向业务实例。
 
 首轮范围限于两本固定手册的选定页，不包括扫描 PDF OCR、完整跨页表格恢复、所有资料自动归一、CAD/3D 或前端聊天接入。未标注事实仍需要抽样人工审查。
+
+## 整本手册演进能力（上游基线、自动路由与混合召回）
+
+1. **统一上游解析基线（`backend/app/services/document_graph/upstream.py`）**：
+   - `prepare-upstream` 支持直接消费 `tools/drone_documents` 产出的本地数据包或独立 `drone_documents` PostgreSQL 库（仅读取 `active_processing_id`），复用原始 PDF、页面渲染、章节路径 `section_path`、裁剪区域与父块映射 `parent_chunk_ids`，并强制过滤掉所有历史模型生成的 `figure_description`（绝不把旧 caption 当作构图输入）。
+2. **页面自动路由与混合切窗（`backend/app/services/document_graph/router.py`）**：
+   - 自动将整本手册页面路由为 `parts` / `specifications` / `procedure` / `led_states` / `section`（常规技术章节）或 `skip`（封面、目录、空白与纯合规页）。视觉/参数页保持单物理页窗口，连续同章节 `section` 页按字数与页数有界合并，并在抽取/审核输入中注入 `section_path`。
+3. **Qdrant 语义入口 + Neo4j 子图扩展 + 父块回源（`backend/app/services/document_graph/semantic.py`）**：
+   - 将已校验有效构建的 `VGEntity`/`DGFact`（或统一图谱 `KGEntity`/`KGFact`）向量化写入专用 `DOCUMENT_GRAPH_QDRANT_COLLECTION`（默认 `document_graph_semantic_bge_m3_v1`，与业务和切片 collection 隔离）。
+   - `GET /document-graph/hybrid-retrieve` 与 CLI `hybrid-query` 执行 `Qdrant 语义匹配 -> Neo4j 1 跳实体扩展 -> PostgreSQL/上游包父级小节正文水合 + 内容寻址裁剪原图` 混合召回；未配置 Qdrant/Embedding 时自动降级为词法 + 父块回源。
+
+```bash
+# 1) 从 drone_documents 上游数据包准备整本手册来源包（自动路由与过滤历史 caption）
+.venv/bin/python tools/document-knowledge-graph/build_graph.py prepare-upstream \
+  --drone-bundle data/processed/drone-documents/air-2s-quality-20261027-v4 \
+  --model air-2s --document-type user_manual \
+  --output data/document_graph_runs/air-2s-full/source
+
+# 2) 构建入图后同步实体与事实到 Qdrant 语义索引
+.venv/bin/python tools/document-knowledge-graph/build_graph.py --env-file .env.document-graph index-vectors
+
+# 3) 执行混合检索（Qdrant + Neo4j 扩展 + 父块与原图回源）
+.venv/bin/python tools/document-knowledge-graph/build_graph.py --env-file .env.document-graph hybrid-query \
+  --q "智能飞行电池电量指示灯闪烁" --drone-bundle data/processed/drone-documents/air-2s-quality-20261027-v4
+```

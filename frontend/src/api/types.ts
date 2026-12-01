@@ -681,6 +681,37 @@ export type ForumGraphEvidence = {
   evaluations: Array<{ outcome: string; case_anchor_post_id: number; post_id: number }>;
 };
 
+export type DocumentGraphEvidenceImage = {
+  region_id: string;
+  bbox: number[];
+  asset_id: string;
+  sha256: string;
+  url: string;
+};
+
+export type DocumentGraphEvidence = {
+  id: string;
+  fact_id: string;
+  source_id: string;
+  case_id: string;
+  section_path: string;
+  title: string;
+  model: string;
+  manual_version: string;
+  source_url: string;
+  predicate: string;
+  attribute: string | null;
+  value: string | null;
+  assertion: 'asserted' | 'uncertain' | 'negated';
+  qualifiers: Record<string, unknown>;
+  led_pattern: string[] | null;
+  operating_state: string | null;
+  page: number;
+  quote: string;
+  visual_label: string | null;
+  images: DocumentGraphEvidenceImage[];
+};
+
 export type VideoGraphEvidence = {
   id: UUID; relation_id: UUID; content_item_id: UUID; chunk_id: UUID | null;
   title: string | null; video_url: string; quote: string;

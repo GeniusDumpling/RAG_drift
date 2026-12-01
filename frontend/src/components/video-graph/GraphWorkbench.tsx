@@ -30,7 +30,7 @@ type Props = {
   expandingId: string; loading: boolean; error: string; expansionError: string; expansionNotice?: string;
   onRefresh: () => void; evidencePanel: ReactNode;
   expandedIds?: string[]; onCollapse?: (node: VideoGraphNode) => void;
-  source?: 'video' | 'forum';
+  source?: 'video' | 'forum' | 'document';
   entitySearch?: typeof searchVideoGraphEntities;
 };
 
@@ -260,10 +260,10 @@ export function GraphWorkbench(props: Props) {
     <div className={`ow-body${panelOpen ? '' : ' panel-collapsed'}`}>
       <section className="ow-graph-stage" aria-label="图谱画布区域">
         <div className="ow-canvas-caption"><span className="ow-caption-icon"><GraphIcon name="link" size={13} /></span>
-          {props.focusId ? '实体邻域' : activeLensMeta.label}<span className="ow-caption-dot">·</span><span>{format(filteredNodesCount)} 个{props.source === 'forum' ? '知识' : '实体'}节点</span><span className="ow-caption-dot">·</span><span>{format(filteredEdgesCount)} 条关系</span>{activeLens !== 'all' ? <span className="ow-caption-bg-tag">（含全景背景）</span> : null}</div>
+          {props.focusId ? '实体邻域' : activeLensMeta.label}<span className="ow-caption-dot">·</span><span>{format(filteredNodesCount)} 个{props.source === 'forum' || props.source === 'document' ? '知识' : '实体'}节点</span><span className="ow-caption-dot">·</span><span>{format(filteredEdgesCount)} 条关系</span>{activeLens !== 'all' ? <span className="ow-caption-bg-tag">（含全景背景）</span> : null}</div>
         {props.loading ? <div className="ow-loading" role="status"><div className="ow-loading-orbit" /><span>正在连接知识网络…</span></div> : null}
         {props.error ? <div className="ow-stage-message" role="alert"><GraphIcon name="info" size={24} /><p>{props.error}</p><button onClick={props.onRefresh}>重新加载</button></div> : null}
-        {props.graph && props.graph.nodes.length === 0 ? <div className="ow-stage-message"><GraphIcon name="search" size={28} /><h2>没有符合展示条件的图谱</h2><p>{props.source === 'forum' ? '当前范围内没有可展示的论坛知识，请调整筛选条件或等待主题构图完成。' : <>当前范围内未找到至少 {MIN_GRAPH_COMPONENT_SIZE} 个节点的连通子图，请尝试其他关键词或调整筛选条件。</>}</p></div> : null}
+        {props.graph && props.graph.nodes.length === 0 ? <div className="ow-stage-message"><GraphIcon name="search" size={28} /><h2>没有符合展示条件的图谱</h2><p>{props.source === 'document' ? '当前范围内没有可展示的官方手册知识，请先运行文档构图管线并确认有效构建。' : props.source === 'forum' ? '当前范围内没有可展示的论坛知识，请调整筛选条件或等待主题构图完成。' : <>当前范围内未找到至少 {MIN_GRAPH_COMPONENT_SIZE} 个节点的连通子图，请尝试其他关键词或调整筛选条件。</>}</p></div> : null}
         {props.graph && props.graph.nodes.length > 0 && filteredGraph && filteredGraph.nodes.length === 0 ? <div className="ow-canvas-notice" role="status"><GraphIcon name="layers" size={28} /><h2>当前子图暂无“{activeLensMeta.label}”关系</h2><p>{activeLensMeta.description}。可切换回全景网络，或搜索并展开相关实体。</p><button type="button" onClick={() => changeLens('all')}>切换回全景网络</button></div> : null}
         {displayedGraph && nodes.length > 0 ? <InteractiveGraphCanvas
           key={dimension === '3d' ? `${dimension}:${sceneKey}` : `${dimension}:${canvasEpoch}`} dimension={dimension}
@@ -296,11 +296,11 @@ export function GraphWorkbench(props: Props) {
         <div className="ow-panel-scroll">
           {panelTab === 'overview' ? <>
             <div className="ow-metrics" aria-label="全局有效图谱统计">
-              {[['实体', props.overview?.entities], [props.source === 'forum' ? '技术事实' : '关系', props.overview?.relations], [props.source === 'forum' ? '已构图主题' : '已构图视频', props.overview?.active_videos], [props.source === 'forum' ? '帖子证据' : '字幕证据', props.overview?.evidence]].map(([label, value]) => <div key={label}><small>{label}</small><strong>{format(value as number | undefined)}</strong></div>)}
+              {[['实体', props.overview?.entities], [props.source === 'forum' || props.source === 'document' ? '技术事实' : '关系', props.overview?.relations], [props.source === 'document' ? '已构图手册' : props.source === 'forum' ? '已构图主题' : '已构图视频', props.overview?.active_videos], [props.source === 'document' ? '图文证据' : props.source === 'forum' ? '帖子证据' : '字幕证据', props.overview?.evidence]].map(([label, value]) => <div key={label}><small>{label}</small><strong>{format(value as number | undefined)}</strong></div>)}
             </div>
-            <div className="ow-processing-status"><span><i />{format(props.overview?.builds.pending ?? 0)} 待处理</span><span>{format(props.overview?.partial_videos ?? 0)} {props.source === 'forum' ? '待更新主题' : '部分完成'}</span></div>
+            <div className="ow-processing-status"><span><i />{format(props.overview?.builds.pending ?? 0)} 待处理</span><span>{format(props.overview?.partial_videos ?? 0)} {props.source === 'document' ? '不可用手册' : props.source === 'forum' ? '待更新主题' : '部分完成'}</span></div>
             <section className="ow-panel-section"><h2><GraphIcon name="search" size={14} />筛选</h2>
-              <label>实体类型<select value={props.entityType} onChange={(event) => changeEntityType(event.target.value)}><option value="">全部类型</option>{Object.entries(ENTITY_LABELS).filter(([value]) => props.source === 'forum' || !['state', 'instruction', 'attribute', 'fact'].includes(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+              <label>实体类型<select value={props.entityType} onChange={(event) => changeEntityType(event.target.value)}><option value="">全部类型</option>{Object.entries(ENTITY_LABELS).filter(([value]) => props.source === 'forum' || props.source === 'document' || !['state', 'instruction', 'attribute', 'fact'].includes(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
               <label>展开层数<select value={props.hops} onChange={(event) => props.onHops(Number(event.target.value))}><option value={1}>1 跳邻居</option><option value={2}>2 跳邻居</option></select></label>
               {props.focusId ? <button type="button" className="ow-subtle-button" onClick={props.onClearFocus}>取消实体聚焦</button> : null}
             </section>
@@ -310,7 +310,7 @@ export function GraphWorkbench(props: Props) {
                 {activeSchema.layers.map((layer) => {
                   const forumOnly = new Set(['state', 'instruction', 'attribute', 'fact']);
                   const presentTypes = layer.types.filter((type) => (typeCounts.get(type) ?? 0) > 0);
-                  const fallbackTypes = layer.types.filter((type) => ENTITY_LABELS[type] && (props.source === 'forum' || !forumOnly.has(type)));
+                  const fallbackTypes = layer.types.filter((type) => ENTITY_LABELS[type] && (props.source === 'forum' || props.source === 'document' || !forumOnly.has(type)));
                   const visibleTypes = presentTypes.length ? presentTypes : fallbackTypes;
                   return (
                     <div key={layer.id} className="ow-schema-layer">

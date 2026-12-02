@@ -6,7 +6,7 @@
 
 系统整体采集与大模型分析流程、各子项进展：见 [系统总述与进展](docs/system-overview-and-progress.md)。
 
-最近一周进展：见 [项目进展周报（2026-11-07—2026-11-13）](docs/weekly-progress-2026-11-13.md)；[上一期周报](docs/weekly-progress-2026-11-06.md)。
+最近一周进展：见 [项目进展周报（2026-11-25—2026-12-01）](docs/weekly-progress-2026-12-01.md)；[上一期周报](docs/weekly-progress-2026-11-13.md)。
 
 部署指南分两个版本：[在 Linux 服务器上部署](docs/deploy-linux-server.md) 与 [在 WSL 中部署](docs/deploy-wsl.md)。
 包含目标机代理/端口配置、五类定时任务、持久化、镜像发布及验证步骤；采集任务通过容器运行，无需宿主机 Python 环境。已有部署的升级先按指南核对数据卷和备份。

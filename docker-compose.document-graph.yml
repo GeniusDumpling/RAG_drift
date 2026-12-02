@@ -1,5 +1,5 @@
 # Standalone document graph; does not attach to or modify video graph services/volumes.
-# docker compose --env-file .env.document-graph -f docker-compose.document-graph.yml up -d
+# docker compose -f docker-compose.document-graph.yml up -d
 name: rag-document-graph
 
 services:
@@ -7,7 +7,7 @@ services:
     image: neo4j:5.26-community
     container_name: intelligence-rag-neo4j-document
     environment:
-      NEO4J_AUTH: neo4j/${DOCUMENT_GRAPH_NEO4J_PASSWORD:?Set DOCUMENT_GRAPH_NEO4J_PASSWORD in .env.document-graph}
+      NEO4J_AUTH: neo4j/${DOCUMENT_GRAPH_NEO4J_PASSWORD:?Set DOCUMENT_GRAPH_NEO4J_PASSWORD in .env}
       NEO4J_server_memory_heap_initial__size: 256m
       NEO4J_server_memory_heap_max__size: 1G
       NEO4J_server_memory_pagecache_size: 512m

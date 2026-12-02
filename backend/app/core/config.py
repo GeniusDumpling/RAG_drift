@@ -144,6 +144,12 @@ class Settings(LLMSettings):
     neo4j_user: str = Field(default="neo4j", alias="NEO4J_USER")
     neo4j_password: str | None = Field(default=None, alias="NEO4J_PASSWORD")
     neo4j_database: str = Field(default="neo4j", alias="NEO4J_DATABASE")
+    video_graph_next_neo4j_uri: str | None = Field(
+        default=None, alias="VIDEO_GRAPH_NEXT_NEO4J_URI"
+    )
+    video_graph_next_neo4j_password: str | None = Field(
+        default=None, alias="VIDEO_GRAPH_NEXT_NEO4J_PASSWORD", repr=False
+    )
     unified_graph_enabled: bool = Field(default=False, alias="UNIFIED_GRAPH_ENABLED")
     unified_graph_neo4j_uri: str | None = Field(default=None, alias="UNIFIED_GRAPH_NEO4J_URI")
     unified_graph_neo4j_user: str = Field(default="neo4j", alias="UNIFIED_GRAPH_NEO4J_USER")

@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,7 +46,12 @@ def parser():
     up.add_argument("--artifacts-root", type=Path, help="PostgreSQL 模式下文档资产根目录")
     up.add_argument("--source-root", type=Path, help="PostgreSQL 模式下原始路径重映射前缀")
     up.add_argument("--model", dest="model_slug", help="按机型 slug 过滤，如 air-2s")
-    up.add_argument("--document-type", action="append", dest="document_types")
+    up.add_argument(
+        "--document-type",
+        action="append",
+        dest="document_types",
+        help="文档类型过滤（默认且仅允许 user_manual PDF）",
+    )
     up.add_argument("--pages", type=int, nargs="+", help="仅处理指定物理页码")
     up.add_argument(
         "--skip-general", action="store_true", help="跳过普通 section 页，只保留结构化/视觉页"
@@ -78,7 +84,7 @@ def parser():
 
     for name in ["query", "verify", "withdraw", "restore"]:
         cmd = sub.add_parser(name)
-        cmd.add_argument("--source-id", required=name != "query")
+        cmd.add_argument("--source-id", required=name not in {"query", "verify"})
         if name == "query":
             cmd.add_argument("--q", default="")
             cmd.add_argument("--limit", type=int, default=10)
@@ -129,6 +135,10 @@ def main(argv=None):
                 manuals=len(b["manuals"]),
                 windows=len(b["cases"]),
                 skipped_pages=len(b.get("skipped_pages", [])),
+                skipped_documents=len(b.get("skipped_documents", [])),
+                skipped_documents_by_reason=dict(
+                    Counter(d.get("reason", "unknown") for d in b.get("skipped_documents", []))
+                ),
                 excluded_caption_elements=sum(
                     m.get("upstream", {}).get("excluded_caption_elements", 0) for m in b["manuals"]
                 ),
@@ -211,7 +221,21 @@ def main(argv=None):
                     elif args.command == "query":
                         result = retrieve(store, args.q, source_id=args.source_id, limit=args.limit)
                     elif args.command == "verify":
-                        result = verify(store, args.source_id)
+                        if args.source_id:
+                            result = verify(store, args.source_id)
+                        else:
+                            rows = store.read(
+                                "MATCH (s:DGManual) WHERE s.active_build_id IS NOT NULL "
+                                "AND NOT coalesce(s.withdrawn, false) RETURN s.id AS id ORDER BY id"
+                            )
+                            results = [verify(store, r["id"]) for r in rows]
+                            result = dict(
+                                verified=bool(results) and all(r["verified"] for r in results),
+                                total=len(results),
+                                verified_count=sum(1 for r in results if r["verified"]),
+                                failed=[r for r in results if not r["verified"]],
+                                manuals=results,
+                            )
                     else:
                         store.withdraw(args.source_id, restore=args.command == "restore")
                         if args.command == "withdraw":

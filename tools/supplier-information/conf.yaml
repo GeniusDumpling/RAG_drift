@@ -146,15 +146,6 @@ search:
   fetch_browser_timeout: 25     # 浏览器兜底单页导航超时（秒）
   fetch_timeout: 30
 
-# -- LLM 供应关系分析（统一读取项目根目录 .env 的 BASE_URL、LLM_API_KEY、LLM_MODEL）--
-llm:
-  temperature: 0.2              # 分析类任务用低温度更稳定
-  max_tokens: 16384              # 单次响应最大 token
-  chunk_size: 10                # 每个请求分析多少条网页（分批避免超长）
-  max_chunk_chars: 22000        # 长 PDF 按页/文本段分片，避免超出模型上下文
-  timeout: 240                  # 单次请求超时（秒）
-  max_retries: 3                # 单个请求失败时的重试次数
-
 # -- 供应商验证（supplier_verify.py，独立流程/定时执行）--
 verify:
   enabled: true                # 是否启用验证环节

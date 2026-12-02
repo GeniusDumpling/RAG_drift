@@ -15,7 +15,9 @@ def active_build(store, source_id):
     if not state or state["s"].get("withdrawn") or not state.get("b"):
         return None
     build = dict(state["b"])
-    bundle = load_bundle(checked_path(store.artifacts_root, build["bundle_key"]))
+    bundle = load_bundle(
+        checked_path(store.artifacts_root, build["bundle_key"]), manual_id=source_id
+    )
     if build["source_hash"] != bundle["source_hash"]:
         raise ValueError("有效文档图谱与磁盘来源包不符")
     output = json.loads(build["output_json"])
@@ -23,7 +25,7 @@ def active_build(store, source_id):
     if set(output.get("cases", {})) != expected or build["status"] != "success":
         raise ValueError("有效构建不完整")
     for case in bundle["cases"]:
-        if case["id"] in expected:
+        if case["source_id"] == source_id:
             validate_result(
                 bundle,
                 case,

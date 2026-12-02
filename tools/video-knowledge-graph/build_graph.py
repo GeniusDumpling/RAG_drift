@@ -29,9 +29,25 @@ def emit(value: object) -> None:
     print(json.dumps(value, ensure_ascii=False), flush=True)
 
 
-def target_settings(settings: Settings, env_file: Path | None) -> Settings:
+def target_settings(
+    settings: Settings, env_file: Path | None, *, target_next: bool = False
+) -> Settings:
     """Override only the graph connection without changing the app's shared settings."""
     if env_file is None:
+        if target_next:
+            if (
+                not settings.video_graph_next_neo4j_uri
+                or not settings.video_graph_next_neo4j_password
+            ):
+                raise ValueError(
+                    "请在 .env 中配置 VIDEO_GRAPH_NEXT_NEO4J_URI 和 VIDEO_GRAPH_NEXT_NEO4J_PASSWORD"
+                )
+            return settings.model_copy(
+                update={
+                    "neo4j_uri": settings.video_graph_next_neo4j_uri,
+                    "neo4j_password": settings.video_graph_next_neo4j_password,
+                }
+            )
         return settings
     if not env_file.is_file():
         raise ValueError("Neo4j目标配置文件不存在，拒绝回退到默认图谱")
@@ -68,6 +84,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         command = commands.add_parser(name)
         command.add_argument(
             "--neo4j-env-file", type=Path, help="仅为本次构图选择独立Neo4j连接配置"
+        )
+        command.add_argument(
+            "--target-next",
+            action="store_true",
+            help="使用 .env 中 VIDEO_GRAPH_NEXT_NEO4J_* 连接独立视频图谱实例",
         )
         command.add_argument(
             "--content-id", type=uuid.UUID, action="append", help="只处理指定视频，可重复"
@@ -114,6 +135,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     for name in ("withdraw", "restore"):
         command = commands.add_parser(name)
         command.add_argument("--neo4j-env-file", type=Path, help="选择要撤回或恢复的Neo4j目标")
+        command.add_argument(
+            "--target-next",
+            action="store_true",
+            help="使用 .env 中 VIDEO_GRAPH_NEXT_NEO4J_* 连接独立视频图谱实例",
+        )
         command.add_argument("--content-id", type=uuid.UUID, required=True)
     args = parser.parse_args(argv)
     if getattr(args, "limit", 1) < 1:
@@ -172,7 +198,9 @@ def inventory(session: Session, args: argparse.Namespace) -> dict[str, object]:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    settings = target_settings(get_settings(), args.neo4j_env_file)
+    settings = target_settings(
+        get_settings(), args.neo4j_env_file, target_next=getattr(args, "target_next", False)
+    )
     engine = create_engine(settings.sync_database_url, pool_pre_ping=True)
     store = None
     try:

@@ -38,7 +38,7 @@ def load_config():
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", brand_id):
         raise ValueError("Brand id must contain lowercase letters, numbers, _ or -")
     conf = copy.deepcopy(conf)
-    for section in ("search", "verify", "llm"):
+    for section in ("search", "verify"):
         conf[section] = {
             **conf.get(section, {}),
             **profile.get(section, {}),

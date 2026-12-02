@@ -13,13 +13,23 @@ from app.core.llm_config import LLMSettings  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_LLM_TASK_CONFIG = {
+    "temperature": 0.2,
+    "max_tokens": 16384,
+    "chunk_size": 10,
+    "max_chunk_chars": 22000,
+    "timeout": 240,
+    "max_retries": 3,
+}
 
-def get_llm_config(task_config: dict) -> dict:
+
+def get_llm_config(task_config: dict | None = None) -> dict:
     settings = LLMSettings()
     if not settings.llm_api_key:
         raise SystemExit("未配置 LLM_API_KEY，请在项目根目录 .env 或环境变量中填写。")
     return {
-        **task_config,
+        **DEFAULT_LLM_TASK_CONFIG,
+        **(task_config or {}),
         "api_base": settings.base_url,
         "api_key": settings.llm_api_key,
         "model": settings.llm_model,

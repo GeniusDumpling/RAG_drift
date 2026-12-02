@@ -121,7 +121,7 @@ def base_dir() -> str:
 
 
 def load_conf(config_name: str = "conf.yaml") -> dict:
-    """从同级 conf.yaml 读取全部配置（search / llm / verify 等）。"""
+    """从同级 conf.yaml 读取全部配置（search / verify 等）。"""
     if config_name == "conf.yaml":
         return supplier_config.load_config()
     with open(os.path.join(base_dir(), config_name), encoding="utf-8") as handle:

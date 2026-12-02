@@ -1,6 +1,7 @@
 """Bounded document build: exact calls, durable case checkpoints, atomic publish, readback."""
 
 import json
+import sys
 from pathlib import Path
 
 from app.services.video_graph.material import LeaseLostError
@@ -54,7 +55,8 @@ async def run_pipeline(
             {"status": previous["status"], "manuals": previous["manuals"]}
         ]
     save_json(report_path, report)
-    for manual in bundle["manuals"]:
+    total_manuals = len(bundle["manuals"])
+    for manual_idx, manual in enumerate(bundle["manuals"], 1):
         sid = manual["id"]
         bid = store.enqueue(manual, bundle, source_root, policy, retry_failed=retry_failed)
         row = dict(model=manual["model"], build_id=bid)
@@ -69,7 +71,19 @@ async def run_pipeline(
                 usage={},
             )
             save_json(report_path, report)
+            if total_manuals > 1:
+                print(
+                    f"[pipeline] {manual_idx}/{total_manuals} {manual['model']} -> {row['status']}",
+                    file=sys.stderr,
+                    flush=True,
+                )
             continue
+        if total_manuals > 1:
+            print(
+                f"[pipeline] {manual_idx}/{total_manuals} {manual['model']} starting ({sid[:12]})",
+                file=sys.stderr,
+                flush=True,
+            )
         build, token = claimed
         output = json.loads(build["output_json"])
         output.setdefault("cases", {})
@@ -104,7 +118,7 @@ async def run_pipeline(
                 )
                 save_json(report_path, report)
             # Re-read bytes immediately before publication; both source and target remain bound.
-            current = load_bundle(source_root)
+            current = load_bundle(source_root, manual_id=sid)
             if current["source_hash"] != bundle["source_hash"]:
                 raise ValueError("文档源已变化")
             store.publish(sid, bid, token, bundle, output)
@@ -129,6 +143,13 @@ async def run_pipeline(
         finally:
             row.update(trace=client.trace, usage=client.usage.snapshot())
             save_json(report_path, report)
+            if total_manuals > 1:
+                status = row.get("status")
+                print(
+                    f"[pipeline] {manual_idx}/{total_manuals} {manual['model']} -> {status}",
+                    file=sys.stderr,
+                    flush=True,
+                )
     report["status"] = (
         "success"
         if all(

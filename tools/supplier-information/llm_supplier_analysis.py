@@ -503,8 +503,7 @@ def main(fulltext_path: str = "") -> str:
         md_path = files[0]
     out_dir = os.path.dirname(md_path)
 
-    conf = load_yaml("conf.yaml")
-    llm_conf = get_llm_config(conf.get("llm", {}))
+    llm_conf = get_llm_config()
 
     api_key = llm_conf["api_key"]
 

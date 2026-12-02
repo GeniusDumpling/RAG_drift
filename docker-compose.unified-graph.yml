@@ -6,7 +6,7 @@ services:
     image: neo4j:5.26-community
     container_name: intelligence-rag-neo4j-unified
     environment:
-      NEO4J_AUTH: neo4j/${UNIFIED_GRAPH_NEO4J_PASSWORD:?Set UNIFIED_GRAPH_NEO4J_PASSWORD in .env.unified-graph}
+      NEO4J_AUTH: neo4j/${UNIFIED_GRAPH_NEO4J_PASSWORD:?Set UNIFIED_GRAPH_NEO4J_PASSWORD in .env}
       NEO4J_server_memory_heap_initial__size: 256m
       NEO4J_server_memory_heap_max__size: 1G
       NEO4J_server_memory_pagecache_size: 512m

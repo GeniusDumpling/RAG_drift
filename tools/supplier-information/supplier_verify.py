@@ -272,7 +272,7 @@ def main(confirmed_path: str = "") -> str:
         logger.warning("verify.enabled=false，跳过验证。")
         return ""
 
-    llm_conf = get_llm_config(conf.get("llm", {}))
+    llm_conf = get_llm_config()
     api_key = llm_conf["api_key"]
 
     sec = load_confirmed_relations(path)

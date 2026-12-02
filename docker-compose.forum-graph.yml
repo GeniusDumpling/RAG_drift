@@ -5,7 +5,7 @@ services:
     image: neo4j:5.26-community
     container_name: intelligence-rag-neo4j-forum
     environment:
-      NEO4J_AUTH: neo4j/${FORUM_GRAPH_NEO4J_PASSWORD:?Set FORUM_GRAPH_NEO4J_PASSWORD in .env.forum-graph}
+      NEO4J_AUTH: neo4j/${FORUM_GRAPH_NEO4J_PASSWORD:?Set FORUM_GRAPH_NEO4J_PASSWORD in .env}
       NEO4J_server_memory_heap_initial__size: 128m
       NEO4J_server_memory_heap_max__size: 512m
       NEO4J_server_memory_pagecache_size: 256m

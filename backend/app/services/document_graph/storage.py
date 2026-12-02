@@ -187,7 +187,9 @@ class DocumentGraphStore(Neo4jStore):
             build = self.owned(tx, source_id, build_id, token)
             if build["source_hash"] != bundle["source_hash"] or set(output["cases"]) != expected:
                 raise ValueError("文档来源或构建覆盖范围不一致，拒绝发布")
-            disk = load_bundle(checked_path(self.artifacts_root, build["bundle_key"]))
+            disk = load_bundle(
+                checked_path(self.artifacts_root, build["bundle_key"]), manual_id=source_id
+            )
             if disk["source_hash"] != bundle["source_hash"]:
                 raise ValueError("发布前来源包已变化")
             for case in bundle["cases"]:

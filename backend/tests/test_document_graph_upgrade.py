@@ -1117,3 +1117,245 @@ async def test_review_retries_once_with_format_correction_on_incomplete_decision
             SimpleNamespace(request=AsyncMock(), request_text=fake_always_bad, settings=None),
             out,
         )
+
+
+def _read_jsonl_rows(path: Path) -> list[dict]:
+    return [json.loads(row) for row in path.read_text().splitlines() if row]
+
+
+def _make_distinct_m2_bundle(m2_dir: Path) -> str:
+    import pymupdf
+
+    _write_synthetic_drone_bundle(m2_dir)
+    pdf2 = pymupdf.open()
+    page = pdf2.new_page(width=400, height=560)
+    page.insert_text((40, 60), "Product Profile", fontsize=13)
+    page.insert_text((40, 100), "1. Airframe", fontsize=10)
+    page.insert_text((40, 120), "2. Motor", fontsize=10)
+    page.draw_rect(pymupdf.Rect(40, 160, 320, 320), color=(0, 0, 0), fill=(0.8, 0.8, 0.8))
+    raw2 = pdf2.tobytes()
+    pdf2.close()
+    (m2_dir / "assets/manual.pdf").write_bytes(raw2)
+    sha2 = sha256(raw2)
+    m2_assets = _read_jsonl_rows(m2_dir / "assets.jsonl")
+    for asset in m2_assets:
+        if asset["id"] == "asset-pdf":
+            asset["sha256"] = sha2
+            asset["bytes"] = len(raw2)
+    (m2_dir / "assets.jsonl").write_text("\n".join(json.dumps(a) for a in m2_assets) + "\n")
+    model_row = {
+        "id": "m2",
+        "slug": "testdrone-x2",
+        "name": "TestDrone X2",
+        "manufacturer": "TestCo",
+    }
+    (m2_dir / "models.jsonl").write_text(json.dumps(model_row) + "\n")
+    m2_docs = _read_jsonl_rows(m2_dir / "documents.jsonl")
+    m2_docs[0]["id"] = "doc-2"
+    m2_docs[0]["title"] = "TestDrone X2 User Manual"
+    m2_docs[0]["model_slugs"] = ["testdrone-x2"]
+    (m2_dir / "documents.jsonl").write_text(json.dumps(m2_docs[0]) + "\n")
+    m2_pages = _read_jsonl_rows(m2_dir / "pages.jsonl")[:1]
+    m2_pages[0]["included"] = True
+    (m2_dir / "pages.jsonl").write_text(json.dumps(m2_pages[0]) + "\n")
+    return sha2
+
+
+def test_prepare_from_batch_root_filters_to_pdf_user_manuals_and_isolates_cases(tmp_path):
+    batch = tmp_path / "batch"
+    m1_dir = batch / "documents" / "pdf-m1"
+    m2_dir = batch / "documents" / "pdf-m2"
+    rn_dir = batch / "documents" / "rn-1"
+    html_dir = batch / "documents" / "html-1"
+
+    info1 = _write_synthetic_drone_bundle(m1_dir)
+    sha2 = _make_distinct_m2_bundle(m2_dir)
+    assert sha2 != info1["pdf_sha"]
+
+    # Release notes PDF should be filtered out
+    _write_synthetic_drone_bundle(rn_dir)
+    rn_docs = _read_jsonl_rows(rn_dir / "documents.jsonl")
+    rn_docs[0]["id"] = "doc-rn"
+    rn_docs[0]["document_type"] = "release_notes"
+    rn_docs[0]["title"] = "TestDrone Release Notes"
+    (rn_dir / "documents.jsonl").write_text(json.dumps(rn_docs[0]) + "\n")
+
+    # Non-PDF user_manual should also be excluded
+    _write_synthetic_drone_bundle(html_dir)
+    html_docs = _read_jsonl_rows(html_dir / "documents.jsonl")
+    html_docs[0]["id"] = "doc-html"
+    html_docs[0]["title"] = "TestDrone HTML Manual"
+    (html_dir / "documents.jsonl").write_text(json.dumps(html_docs[0]) + "\n")
+    html_assets = _read_jsonl_rows(html_dir / "assets.jsonl")
+    for asset in html_assets:
+        if asset["id"] == "asset-pdf":
+            asset["mime_type"] = "text/html"
+            asset["storage_key"] = "assets/manual.html"
+    (html_dir / "assets.jsonl").write_text("\n".join(json.dumps(a) for a in html_assets) + "\n")
+
+    with pytest.raises(ValueError, match="user_manual"):
+        prepare_from_bundle(batch, tmp_path / "bad_out", document_types=["release_notes"])
+
+    out = tmp_path / "batch_source"
+    bundle = prepare_from_bundle(batch, out)
+    assert len(bundle["manuals"]) == 2
+    assert {m["id"] for m in bundle["manuals"]} == {info1["pdf_sha"], sha2}
+    assert {m["upstream"]["document_type"] for m in bundle["manuals"]} == {"user_manual"}
+    reasons = {row["reason"] for row in bundle["skipped_documents"]}
+    assert {"non_user_manual_document_type", "non_pdf_asset"}.issubset(reasons)
+    case_ids = [c["id"] for c in bundle["cases"]]
+    assert len(case_ids) == len(set(case_ids))
+
+    parents = fetch_parent_chunks_from_bundle(
+        batch,
+        document_sha256=info1["pdf_sha"],
+        pages=[4],
+        section_path="Flight / Flight Modes",
+    )
+    assert len(parents) == 1
+    assert parents[0]["chunk_id"] == "chunk-p4-p5"
+
+
+def test_load_bundle_manual_scoped_and_active_build_isolation(tmp_path):
+    from app.services.document_graph.queries import active_build
+    from app.services.document_graph.source import checked_path
+
+    batch = tmp_path / "batch"
+    m1_dir = batch / "documents" / "pdf-m1"
+    m2_dir = batch / "documents" / "pdf-m2"
+    info1 = _write_synthetic_drone_bundle(m1_dir)
+    sha2 = _make_distinct_m2_bundle(m2_dir)
+
+    artifacts_root = tmp_path / "runs"
+    out = artifacts_root / "src"
+    bundle = prepare_from_bundle(batch, out)
+
+    # Verify active_build only validates cases for source_id=info1["pdf_sha"]
+    m1_cases = [c for c in bundle["cases"] if c["source_id"] == info1["pdf_sha"]]
+    output_cases = {}
+    for c in m1_cases:
+        pno = c["pages"][0]
+        l0 = bundle["manuals"][0]["pages"][str(pno)]["lines"][0]
+        output_cases[c["id"]] = {
+            "review": {"result_hash": "rh-" + c["id"]},
+            "entities": [
+                {
+                    "key": "e0",
+                    "id": "ent-root",
+                    "canonical_name": "TestDrone X1",
+                    "entity_type": "drone_model",
+                    "scope_key": f"model:{info1['pdf_sha']}",
+                    "proposal": {
+                        "key": "e0",
+                        "surface_text": "TestDrone X1",
+                        "entity_type": "drone_model",
+                    },
+                    "source": [
+                        {
+                            "document_sha256": info1["pdf_sha"],
+                            "manual_version": "1.0",
+                            "page": pno,
+                            "page_id": bundle["manuals"][0]["pages"][str(pno)]["id"],
+                            "quote": l0["text"],
+                            "text_rows": [l0],
+                            "regions": [],
+                        }
+                    ],
+                }
+            ],
+            "facts": [],
+        }
+
+    # Stub active_build + test scoped asset corruption detection
+    fake_store = SimpleNamespace(
+        artifacts_root=artifacts_root,
+        status=lambda sid: {
+            "s": {"id": sid, "withdrawn": False},
+            "b": {
+                "id": "b1",
+                "status": "success",
+                "source_hash": bundle["source_hash"],
+                "bundle_key": "src",
+                "policy": "p1",
+                "output_json": json.dumps({"cases": output_cases}),
+            },
+        },
+    )
+    loaded_m1 = load_bundle(out, manual_id=info1["pdf_sha"])
+    assert len(loaded_m1["manuals"]) == 2
+
+    # Corrupt m2's PDF bytes: m1 scoped load & active_build must stay unaffected while m2 fails
+    m2_pdf_asset = next(
+        bundle["assets"][m["pdf_asset_id"]]
+        for m in bundle["manuals"]
+        if m["id"] == sha2
+    )
+    checked_path(out, m2_pdf_asset["storage_key"]).write_bytes(b"corrupted")
+    assert load_bundle(out, manual_id=info1["pdf_sha"])["source_hash"] == bundle["source_hash"]
+    with pytest.raises(ValueError, match="损坏"):
+        load_bundle(out, manual_id=sha2)
+    with pytest.raises(ValueError, match="损坏"):
+        load_bundle(out)
+
+    # Restore valid m2 PDF? No need—active_build validates m1 only!
+    import app.services.document_graph.queries as qmod
+
+    orig_val = qmod.validate_result
+    validated_cids = []
+    qmod.validate_result = lambda b, c, r, p, root=None: validated_cids.append(c["id"])
+    try:
+        build_row, _, _ = active_build(fake_store, info1["pdf_sha"])
+        assert build_row["id"] == "b1"
+        assert set(validated_cids) == {c["id"] for c in m1_cases}
+    finally:
+        qmod.validate_result = orig_val
+
+
+def test_cli_verify_without_source_id_checks_all_active_manuals(tmp_path, monkeypatch, capsys):
+    import importlib.util
+
+    cli_path = Path(__file__).resolve().parents[2] / "tools/document-knowledge-graph/build_graph.py"
+    spec = importlib.util.spec_from_file_location("doc_build_graph_cli", cli_path)
+    cli = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(cli)
+
+    env_file = tmp_path / "doc.env"
+    env_file.write_text("DOCUMENT_GRAPH_NEO4J_URI=bolt://localhost:7689\n")
+
+    class FakeStore:
+        def __init__(self, settings):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, query, **params):
+            return [{"id": "sha-1"}, {"id": "sha-2"}]
+
+    monkeypatch.setattr(cli, "DocumentGraphStore", FakeStore)
+    monkeypatch.setattr(
+        cli, "verify", lambda store, sid: {"verified": True, "source_id": sid}
+    )
+    rc = cli.main(["--env-file", str(env_file), "verify"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["verified"] is True
+    assert out["total"] == 2
+    assert out["verified_count"] == 2
+    assert out["failed"] == []
+
+    monkeypatch.setattr(
+        cli,
+        "verify",
+        lambda store, sid: {"verified": sid == "sha-1", "source_id": sid},
+    )
+    rc2 = cli.main(["--env-file", str(env_file), "verify"])
+    assert rc2 == 1
+    out2 = json.loads(capsys.readouterr().out)
+    assert out2["verified"] is False
+    assert out2["verified_count"] == 1
+    assert out2["failed"] == [{"verified": False, "source_id": "sha-2"}]

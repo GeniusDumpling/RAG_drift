@@ -861,7 +861,7 @@ def render_markdown(gold_data: dict, report: dict) -> str:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
-    parser.add_argument("--env-file", nargs="*", default=[".env", ".env.forum-graph"])
+    parser.add_argument("--env-file", nargs="*", default=[".env"])
     parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR)
     parser.add_argument("--cold-start", action="store_true")
     parser.add_argument("--concurrency", type=int, default=4)

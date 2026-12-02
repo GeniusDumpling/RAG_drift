@@ -239,7 +239,7 @@ def build_cases(
     def _next_id(kind: str, page_nums: list[int]) -> tuple[str, str]:
         idx = kind_counter.get(kind, 0) + 1
         kind_counter[kind] = idx
-        group_id = f"{prefix}-{kind}"
+        group_id = f"{prefix}-{source_id[:8]}-{kind}"
         if len(page_nums) == 1:
             return f"{group_id}-p{page_nums[0]}", group_id
         return f"{group_id}-p{page_nums[0]}-p{page_nums[-1]}", group_id

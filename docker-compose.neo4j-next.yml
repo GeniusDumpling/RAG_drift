@@ -1,5 +1,5 @@
 # Standalone graph target for the current video build pipeline.
-# docker compose --env-file .env.video-graph-next -f docker-compose.neo4j-next.yml up -d
+# docker compose -f docker-compose.neo4j-next.yml up -d
 name: rag-video-graph-next
 
 services:
@@ -7,7 +7,7 @@ services:
     image: neo4j:5.26-community
     container_name: intelligence-rag-neo4j-next
     environment:
-      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?Set NEO4J_PASSWORD in .env.video-graph-next}
+      NEO4J_AUTH: neo4j/${VIDEO_GRAPH_NEXT_NEO4J_PASSWORD:?Set VIDEO_GRAPH_NEXT_NEO4J_PASSWORD in .env}
       NEO4J_server_memory_heap_initial__size: 256m
       NEO4J_server_memory_heap_max__size: 1G
       NEO4J_server_memory_pagecache_size: 512m

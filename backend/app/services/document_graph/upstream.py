@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,42 @@ from .source import (
 
 UPSTREAM_VERSION = "document-upstream-v1"
 CAPTION_ELEMENT_TYPE = "figure_description"
+ALLOWED_GRAPH_DOCUMENT_TYPES = ("user_manual",)
+PDF_MIME_TYPE = "application/pdf"
+
+
+def _normalize_document_types(
+    document_types: list[str] | tuple[str, ...] | None,
+) -> tuple[str, ...]:
+    if not document_types:
+        return ALLOWED_GRAPH_DOCUMENT_TYPES
+    normalized = [str(dt).strip() for dt in document_types if str(dt).strip()]
+    if not normalized:
+        return ALLOWED_GRAPH_DOCUMENT_TYPES
+    unsupported = [dt for dt in normalized if dt not in ALLOWED_GRAPH_DOCUMENT_TYPES]
+    if unsupported:
+        raise ValueError(
+            f"多模态文档构图管线仅支持 {ALLOWED_GRAPH_DOCUMENT_TYPES} 类型的 PDF 文档，"
+            f"不支持: {unsupported}"
+        )
+    return tuple(sorted(set(normalized)))
+
+
+def _discover_bundle_dirs(bundle_dir: Path) -> list[Path]:
+    if (bundle_dir / "documents.jsonl").is_file():
+        return [bundle_dir]
+    docs_root = bundle_dir / "documents"
+    if docs_root.is_dir():
+        return sorted(
+            child
+            for child in docs_root.iterdir()
+            if child.is_dir() and (child / "documents.jsonl").is_file()
+        )
+    return sorted(
+        child
+        for child in bundle_dir.iterdir()
+        if child.is_dir() and (child / "documents.jsonl").is_file()
+    )
 
 
 def _psycopg_dsn(database_url: str) -> str:
@@ -109,6 +146,7 @@ def _materialize_from_records(
     config_payload: Any,
     page_numbers: list[int] | None = None,
     include_general: bool = True,
+    skipped_documents: list[dict[str, Any]] | None = None,
 ) -> dict:
     import pymupdf
 
@@ -134,21 +172,73 @@ def _materialize_from_records(
         manuals=[],
         cases=[],
         skipped_pages=[],
+        skipped_documents=list(skipped_documents or []),
         assets={},
     )
     selected_pages = set(page_numbers) if page_numbers else None
+    seen_source_ids: set[str] = set()
 
-    for rec in records:
+    for idx, rec in enumerate(records, 1):
         doc = rec["document"]
         proc = rec["processing"]
-        src_asset = assets_by_id[doc["source_asset_id"]]
-        if src_asset.get("mime_type") != "application/pdf":
+        rec_assets = rec.get("assets_by_id") or assets_by_id
+        if doc.get("document_type") not in ALLOWED_GRAPH_DOCUMENT_TYPES:
+            bundle["skipped_documents"].append(
+                dict(
+                    document_id=doc.get("id"),
+                    title=doc.get("title"),
+                    document_type=doc.get("document_type"),
+                    reason="non_user_manual_document_type",
+                )
+            )
+            continue
+
+        src_asset = rec_assets.get(doc.get("source_asset_id"))
+        if (
+            not src_asset
+            or src_asset.get("mime_type") != PDF_MIME_TYPE
+            or not str(src_asset.get("storage_key") or "").lower().endswith(".pdf")
+        ):
+            bundle["skipped_documents"].append(
+                dict(
+                    document_id=doc.get("id"),
+                    title=doc.get("title"),
+                    document_type=doc.get("document_type"),
+                    reason="non_pdf_asset",
+                )
+            )
+            continue
+
+        source_id = src_asset["sha256"]
+        if source_id in seen_source_ids:
+            bundle["skipped_documents"].append(
+                dict(
+                    document_id=doc.get("id"),
+                    title=doc.get("title"),
+                    document_type=doc.get("document_type"),
+                    source_id=source_id,
+                    reason="duplicate_source_sha256",
+                )
+            )
             continue
 
         allowed_roots = allowed_roots_fn(rec)
         pdf_raw = _resolve_upstream_asset(
             src_asset["storage_key"], src_asset["sha256"], allowed_roots=allowed_roots
         )
+        if not pdf_raw.startswith(b"%PDF-"):
+            bundle["skipped_documents"].append(
+                dict(
+                    document_id=doc.get("id"),
+                    title=doc.get("title"),
+                    document_type=doc.get("document_type"),
+                    source_id=source_id,
+                    reason="invalid_pdf_header",
+                )
+            )
+            continue
+
+        seen_source_ids.add(source_id)
         pdf_asset = add_asset(root, pdf_raw, ".pdf", "application/pdf")
         bundle["assets"][pdf_asset["id"]] = pdf_asset
         source_id = src_asset["sha256"]
@@ -221,8 +311,8 @@ def _materialize_from_records(
                 width, height = pdf_page.rect.width, pdf_page.rect.height
 
                 render_asset_id = upage.get("render_asset_id")
-                if render_asset_id and render_asset_id in assets_by_id:
-                    r_meta = assets_by_id[render_asset_id]
+                if render_asset_id and render_asset_id in rec_assets:
+                    r_meta = rec_assets[render_asset_id]
                     full_raw = _resolve_upstream_asset(
                         r_meta["storage_key"], r_meta["sha256"], allowed_roots=allowed_roots
                     )
@@ -251,7 +341,7 @@ def _materialize_from_records(
                     if elem.get("element_type") != "figure" or not elem.get("asset_id"):
                         continue
                     fig_asset_id = elem["asset_id"]
-                    if fig_asset_id not in assets_by_id:
+                    if fig_asset_id not in rec_assets:
                         continue
                     page_regs = [
                         r for r in (elem.get("regions") or []) if int(r["source_page_no"]) == pno
@@ -263,7 +353,7 @@ def _materialize_from_records(
                     area = box.get_area() / max(1e-6, pdf_page.rect.get_area())
                     if area < 0.008 or area > 0.88:
                         continue
-                    f_meta = assets_by_id[fig_asset_id]
+                    f_meta = rec_assets[fig_asset_id]
                     crop_raw = _resolve_upstream_asset(
                         f_meta["storage_key"], f_meta["sha256"], allowed_roots=allowed_roots
                     )
@@ -328,6 +418,13 @@ def _materialize_from_records(
         bundle["cases"].extend(cases)
         for row in skipped:
             bundle["skipped_pages"].append({"source_id": source_id, "model": model_name, **row})
+        if len(records) > 1:
+            print(
+                f"[prepare] {idx}/{len(records)} {model_name} "
+                f"({len(document['pages'])} pages, {len(cases)} windows)",
+                file=sys.stderr,
+                flush=True,
+            )
 
     if not bundle["manuals"]:
         raise ValueError("上游来源中未找到可构图的 PDF 手册或页面")
@@ -342,67 +439,91 @@ def prepare_from_bundle(
     *,
     model_slug: str | None = None,
     document_ids: list[str] | None = None,
-    document_types: list[str] | None = None,
+    document_types: list[str] | tuple[str, ...] | None = ALLOWED_GRAPH_DOCUMENT_TYPES,
     page_numbers: list[int] | None = None,
     include_general: bool = True,
 ) -> dict:
-    """Prepare a document_graph source bundle from a tools/drone_documents bundle directory."""
+    """Prepare a document_graph source bundle of PDF user manuals from drone_documents."""
     bdir = Path(bundle_dir).resolve()
-    docs = _read_jsonl(bdir / "documents.jsonl")
-    models = _read_jsonl(bdir / "models.jsonl")
-    assets = {row["id"]: row for row in _read_jsonl(bdir / "assets.jsonl")}
-    pages = _read_jsonl(bdir / "pages.jsonl")
-    elements = _read_jsonl(bdir / "elements.jsonl")
-    chunks = _read_jsonl(bdir / "chunks.jsonl")
-    models_by_slug = {m["slug"]: m for m in models}
-
     target_doc_ids = set(document_ids) if document_ids else None
-    target_types = set(document_types) if document_types else None
+    target_types = set(_normalize_document_types(document_types))
 
-    records = []
-    for doc in docs:
-        if target_doc_ids and doc["id"] not in target_doc_ids:
+    models_by_slug: dict[str, dict] = {}
+    records: list[dict[str, Any]] = []
+    skipped_documents: list[dict[str, Any]] = []
+
+    for sub in _discover_bundle_dirs(bdir):
+        docs = _read_jsonl(sub / "documents.jsonl")
+        if not docs:
             continue
-        if target_types and doc.get("document_type") not in target_types:
+        matched_docs = []
+        for doc in docs:
+            if target_doc_ids and doc["id"] not in target_doc_ids:
+                continue
+            slugs = doc.get("model_slugs") or []
+            if model_slug and model_slug not in slugs:
+                continue
+            if doc.get("document_type") not in target_types:
+                skipped_documents.append(
+                    dict(
+                        document_id=doc.get("id"),
+                        title=doc.get("title"),
+                        document_type=doc.get("document_type"),
+                        reason="non_user_manual_document_type",
+                    )
+                )
+                continue
+            matched_docs.append(doc)
+        if not matched_docs:
             continue
-        slugs = doc.get("model_slugs") or []
-        if model_slug and model_slug not in slugs:
-            continue
-        pid = doc["processing_id"]
-        records.append(
-            dict(
-                source_mode="drone_bundle",
-                bundle_dir=str(bdir),
-                document=doc,
-                processing=dict(
-                    id=pid,
-                    parser_version=doc.get("parser_version"),
-                    artifact_root=str(bdir),
-                ),
-                model_slugs=slugs,
-                pages=[p for p in pages if p["processing_id"] == pid],
-                elements=[e for e in elements if e["processing_id"] == pid],
-                chunks=[c for c in chunks if c["processing_id"] == pid],
+
+        for m in _read_jsonl(sub / "models.jsonl"):
+            models_by_slug.setdefault(m["slug"], m)
+        sub_assets = {row["id"]: row for row in _read_jsonl(sub / "assets.jsonl")}
+        pages = _read_jsonl(sub / "pages.jsonl")
+        elements = _read_jsonl(sub / "elements.jsonl")
+        chunks = _read_jsonl(sub / "chunks.jsonl")
+
+        for doc in matched_docs:
+            pid = doc["processing_id"]
+            slugs = doc.get("model_slugs") or []
+            records.append(
+                dict(
+                    source_mode="drone_bundle",
+                    bundle_dir=str(sub),
+                    assets_by_id=sub_assets,
+                    document=doc,
+                    processing=dict(
+                        id=pid,
+                        parser_version=doc.get("parser_version"),
+                        artifact_root=str(sub),
+                    ),
+                    model_slugs=slugs,
+                    pages=[p for p in pages if p["processing_id"] == pid],
+                    elements=[e for e in elements if e["processing_id"] == pid],
+                    chunks=[c for c in chunks if c["processing_id"] == pid],
+                )
             )
-        )
 
     return _materialize_from_records(
         records=records,
-        assets_by_id=assets,
+        assets_by_id={},
         models_by_slug=models_by_slug,
         output=Path(output),
-        allowed_roots_fn=lambda _rec: [bdir],
+        allowed_roots_fn=lambda rec: [Path(rec["bundle_dir"]).resolve()],
         config_payload=dict(
             mode="drone_bundle",
             bundle_dir=str(bdir),
             model_slug=model_slug,
             document_ids=sorted(document_ids or []),
-            document_types=sorted(document_types or []),
+            document_types=sorted(target_types),
+            pdf_only=True,
             page_numbers=sorted(page_numbers or []),
             include_general=include_general,
         ),
         page_numbers=page_numbers,
         include_general=include_general,
+        skipped_documents=skipped_documents,
     )
 
 
@@ -414,15 +535,17 @@ def prepare_from_postgres(
     source_root: Path | str | None = None,
     model_slug: str | None = None,
     document_ids: list[str] | None = None,
-    document_types: list[str] | None = None,
+    document_types: list[str] | tuple[str, ...] | None = ALLOWED_GRAPH_DOCUMENT_TYPES,
     page_numbers: list[int] | None = None,
     include_general: bool = True,
 ) -> dict:
-    """Prepare a document_graph source bundle from the drone_documents PostgreSQL database."""
+    """Prepare a document_graph source bundle of PDF user manuals from PostgreSQL."""
     import psycopg
     from psycopg.rows import dict_row
 
+    target_types = set(_normalize_document_types(document_types))
     records: list[dict[str, Any]] = []
+    skipped_documents: list[dict[str, Any]] = []
     assets_by_id: dict[str, dict] = {}
     models_by_slug: dict[str, dict] = {}
 
@@ -445,13 +568,10 @@ def prepare_from_postgres(
         ).fetchall()
 
         target_doc_ids = set(document_ids) if document_ids else None
-        target_types = set(document_types) if document_types else None
 
         for doc in doc_rows:
             doc_id = str(doc["id"])
             if target_doc_ids and doc_id not in target_doc_ids:
-                continue
-            if target_types and doc.get("document_type") not in target_types:
                 continue
             slug_rows = conn.execute(
                 """
@@ -464,6 +584,16 @@ def prepare_from_postgres(
             ).fetchall()
             slugs = [r["slug"] for r in slug_rows]
             if model_slug and model_slug not in slugs:
+                continue
+            if target_types and doc.get("document_type") not in target_types:
+                skipped_documents.append(
+                    dict(
+                        document_id=doc_id,
+                        title=doc.get("title"),
+                        document_type=doc.get("document_type"),
+                        reason="non_user_manual_document_type",
+                    )
+                )
                 continue
 
             pid = doc["active_processing_id"]
@@ -599,12 +729,14 @@ def prepare_from_postgres(
             mode="drone_postgres",
             model_slug=model_slug,
             document_ids=sorted(document_ids or []),
-            document_types=sorted(document_types or []),
+            document_types=sorted(target_types),
+            pdf_only=True,
             page_numbers=sorted(page_numbers or []),
             include_general=include_general,
         ),
         page_numbers=page_numbers,
         include_general=include_general,
+        skipped_documents=skipped_documents,
     )
 
 
@@ -617,22 +749,40 @@ def fetch_parent_chunks_from_bundle(
     chunk_ids: list[str] | None = None,
     limit: int = 4,
 ) -> list[dict]:
-    """Hydrate parent section chunks from a local tools/drone_documents bundle."""
+    """Hydrate parent section chunks from a local tools/drone_documents bundle or batch root."""
     bdir = Path(bundle_dir)
     if not bdir.is_dir():
         return []
-    assets = {a["id"]: a for a in _read_jsonl(bdir / "assets.jsonl")}
-    docs = _read_jsonl(bdir / "documents.jsonl")
-    matched_doc = next(
-        (d for d in docs if assets.get(d["source_asset_id"], {}).get("sha256") == document_sha256),
-        None,
-    )
-    if not matched_doc:
+    direct = bdir / "documents" / f"pdf-{document_sha256}"
+    if (bdir / "documents.jsonl").is_file():
+        candidates = [bdir]
+    elif (direct / "documents.jsonl").is_file():
+        candidates = [direct]
+    else:
+        candidates = _discover_bundle_dirs(bdir)
+
+    matched_sub: Path | None = None
+    matched_doc: dict | None = None
+    for sub in candidates:
+        assets = {a["id"]: a for a in _read_jsonl(sub / "assets.jsonl")}
+        docs = _read_jsonl(sub / "documents.jsonl")
+        matched_doc = next(
+            (
+                d
+                for d in docs
+                if assets.get(d["source_asset_id"], {}).get("sha256") == document_sha256
+            ),
+            None,
+        )
+        if matched_doc is not None:
+            matched_sub = sub
+            break
+    if not matched_doc or matched_sub is None:
         return []
     pid = matched_doc["processing_id"]
     chunks = [
         c
-        for c in _read_jsonl(bdir / "chunks.jsonl")
+        for c in _read_jsonl(matched_sub / "chunks.jsonl")
         if c["processing_id"] == pid and c.get("chunk_type") != CAPTION_ELEMENT_TYPE
     ]
     return _rank_parent_chunks(

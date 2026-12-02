@@ -225,14 +225,26 @@ def prepare(selection_path, output, *, source_root=None):
     return load_bundle(root)
 
 
-def load_bundle(root):
+def load_bundle(root, *, manual_id=None):
     root = Path(root)
     data = read_json(root / "source.json")
     if data.get("source_hash") != stable_hash(
         {k: v for k, v in data.items() if k != "source_hash"}
     ):
         raise ValueError("文档来源包校验失败")
-    for asset in data["assets"].values():
+    if manual_id is not None:
+        manual = next((m for m in data["manuals"] if m["id"] == manual_id), None)
+        if manual is None:
+            raise ValueError("来源包中缺少指定手册")
+        needed_ids = {manual["pdf_asset_id"]}
+        for page in manual["pages"].values():
+            needed_ids.add(page["asset_id"])
+            for region in page.get("regions", []):
+                needed_ids.add(region["asset_id"])
+        assets_to_check = [data["assets"][aid] for aid in sorted(needed_ids)]
+    else:
+        assets_to_check = data["assets"].values()
+    for asset in assets_to_check:
         if sha256(checked_path(root, asset["storage_key"]).read_bytes()) != asset["sha256"]:
             raise ValueError("文档图片或PDF资源损坏")
     return data

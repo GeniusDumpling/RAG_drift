@@ -24,8 +24,8 @@ Predicate = Literal[
 class Evidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
     page: int = Field(ge=1)
-    text_ids: list[str] = Field(default_factory=list, max_length=16)
-    region_ids: list[str] = Field(default_factory=list, max_length=4)
+    text_ids: list[str] = Field(default_factory=list, max_length=32)
+    region_ids: list[str] = Field(default_factory=list, max_length=8)
     visual_label: str | None = Field(default=None, max_length=120)
 
     @model_validator(mode="after")
@@ -51,7 +51,7 @@ class Fact(BaseModel):
     predicate: Predicate
     object: str | None = None
     attribute: str | None = Field(default=None, max_length=180)
-    value: str | None = Field(default=None, max_length=500)
+    value: str | None = Field(default=None, max_length=1500)
     qualifiers: dict[str, str] = Field(default_factory=dict, max_length=8)
     assertion: Literal["asserted", "uncertain", "negated"] = "asserted"
     led_pattern: list[Literal["steady", "blinking", "off"]] | None = Field(

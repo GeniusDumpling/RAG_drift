@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react';
 import type { EvidenceObject } from '../api/types';
 import { itemTypeLabel, safeExternalHref } from '../utils/links';
 import { EvidenceImages } from './EvidenceImages';
@@ -63,7 +64,7 @@ type EvidenceCardProps = {
   onOpenContent?: (contentItemId: string) => void;
 };
 
-export function EvidenceCard({ evidence, onOpenContent }: EvidenceCardProps) {
+export const EvidenceCard = memo(function EvidenceCard({ evidence }: EvidenceCardProps) {
   const canonicalHref = safeExternalHref(evidence.canonical_url);
   const videoHref = evidence.video_url ? safeExternalHref(evidence.video_url) : null;
   const youtubeEmbedHref = youtubeEmbedUrl(evidence.video_url);
@@ -72,6 +73,7 @@ export function EvidenceCard({ evidence, onOpenContent }: EvidenceCardProps) {
     evidence.description_text && (evidence.item_type === 'video_description' || evidence.video_url),
   );
   const hasExpandableContent = hasLongSnippet || hasVideoDescription;
+  const singleEvidence = useMemo(() => (evidence.images?.length ? [evidence] : null), [evidence]);
 
   return (
     <article className="card evidence-card">
@@ -100,7 +102,7 @@ export function EvidenceCard({ evidence, onOpenContent }: EvidenceCardProps) {
       </div>
 
       {evidence.thread_summary ? <p className="muted evidence-thread">帖子摘要：{evidence.thread_summary}</p> : null}
-      <EvidenceImages evidence={[evidence]} showCitations={false} />
+      {singleEvidence ? <EvidenceImages evidence={singleEvidence} showCitations={false} /> : null}
       {evidence.graph_evidence?.length ? (
         <details>
           <summary>查看图谱关系与原文</summary>
@@ -165,4 +167,4 @@ export function EvidenceCard({ evidence, onOpenContent }: EvidenceCardProps) {
       )}
     </article>
   );
-}
+});

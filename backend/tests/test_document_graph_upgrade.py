@@ -665,6 +665,7 @@ class _InMemoryDocGraphStore:
                 "policy": next(iter(self.output["cases"].values()))["review"]["policy"],
                 "bundle_key": self.bundle_key,
                 "status": "success",
+                "publication_id": getattr(self, "publication_id", None),
                 "output_json": json.dumps(self.output),
             },
         }
@@ -1000,16 +1001,30 @@ async def test_document_display_and_api_endpoints(tmp_path, monkeypatch):
             cases_output[c["id"]] = await run_extract(c, [], [])
 
     store = _InMemoryDocGraphStore(artifacts_root, "x1/source", bundle, {"cases": cases_output})
+    store.settings = SimpleNamespace(document_graph_neo4j_uri="bolt://test")
+    store.database = "neo4j"
+    store.unified = False
     store.read = lambda cypher, **kw: (
-        [{"id": manual["id"], "withdrawn": False, "status": "success"}]
+        [{
+            "id": manual["id"],
+            "withdrawn": store.withdrawn,
+            "status": "success",
+            "active_build_id": store.build_id,
+            "publication_id": getattr(store, "publication_id", None),
+        }]
         if "MATCH (s:DGManual)" in cypher
         else []
     )
-    monkeypatch.setattr(
-        disp_mod,
-        "verify",
-        lambda s, sid: {"verified": not s.withdrawn, "build_id": s.build_id},
-    )
+    metadata_reads = []
+    read_metadata = disp_mod.read_json
+
+    def track_metadata_read(path):
+        metadata_reads.append(path.name)
+        return read_metadata(path)
+
+    monkeypatch.setattr(disp_mod, "read_json", track_metadata_read)
+    # Published display uses metadata and does not read or rehash the PDF.
+    (source_root / bundle["assets"][manual["pdf_asset_id"]]["storage_key"]).unlink()
 
     view = DocumentDisplay(store)
     ov = view.overview()
@@ -1039,13 +1054,29 @@ async def test_document_display_and_api_endpoints(tmp_path, monkeypatch):
             return False
 
     monkeypatch.setattr(api_mod, "DocumentGraphStore", _CtxStore)
-    client = TestClient(app)
-    assert client.get("/document-graph/overview").json()["facts"] == 1
-    assert client.get("/document-graph/entities", params={"q": "Gimbal"}).json()["total"] == 1
-    graph_resp = client.get("/document-graph/graph").json()
-    assert len(graph_resp["edges"]) == 1
-    ev_resp = client.get(f"/document-graph/facts/{graph_resp['edges'][0]['id']}/evidence").json()
-    assert ev_resp["items"][0]["visual_label"] == "1"
+    from httpx import ASGITransport, AsyncClient
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        assert (await client.get("/document-graph/overview")).json()["facts"] == 1
+        assert (await client.get("/document-graph/entities", params={"q": "Gimbal"})).json()["total"] == 1
+        graph_resp = (await client.get("/document-graph/graph")).json()
+        assert len(graph_resp["edges"]) == 1
+        ev_resp = (await client.get(f"/document-graph/facts/{graph_resp['edges'][0]['id']}/evidence")).json()
+        assert ev_resp["items"][0]["visual_label"] == "1"
+        assert metadata_reads == ["source.json"]
+
+        store.build_id = "build-2"
+        new_graph = (await client.get("/document-graph/graph")).json()
+        assert new_graph["edges"][0]["id"] != graph_resp["edges"][0]["id"]
+        assert metadata_reads == ["source.json"] * 2
+
+        store.publication_id = "republished"
+        assert (await client.get("/document-graph/graph")).json() == new_graph
+        assert metadata_reads == ["source.json"] * 3
+
+        store.withdrawn = True
+        assert (await client.get("/document-graph/graph")).json()["edges"] == []
+        assert metadata_reads == ["source.json"] * 3
 
 
 async def test_review_retries_once_with_format_correction_on_incomplete_decisions(tmp_path):
@@ -1359,3 +1390,322 @@ def test_cli_verify_without_source_id_checks_all_active_manuals(tmp_path, monkey
     assert out2["verified"] is False
     assert out2["verified_count"] == 1
     assert out2["failed"] == [{"verified": False, "source_id": "sha-2"}]
+
+
+def test_entity_record_handles_short_root_model_with_brand_and_scoped_fallback():
+    from app.services.document_graph.grounding import entity_record
+
+    branded = entity_record({"model": "MG-1", "brand": "DJI"})
+    assert branded["key"] == "e0"
+    assert branded["canonical_name"] == "DJI MG-1"
+    assert branded["scope_key"] == "v2:global"
+
+    unbranded = entity_record({"model": "MG-1", "brand": ""})
+    assert unbranded["key"] == "e0"
+    assert unbranded["canonical_name"] == "MG-1"
+    assert unbranded["scope_key"] == "v2:product:MG-1"
+
+
+async def test_read_part_labels_accepts_zero_and_rejects_invalid(tmp_path):
+    from app.services.document_graph.extraction import read_part_labels
+
+    asset = {"id": "a0", "storage_key": "r0.png", "sha256": "0" * 64, "mime_type": "image/png"}
+    ok_client = SimpleNamespace(
+        request=AsyncMock(return_value={"labels": [9, 0, 1, 2, "0"]})
+    )
+    res = await read_part_labels(ok_client, [("p1/r0", asset)], tmp_path)
+    assert res == {"observations": [{"image": "p1/r0", "visible_labels": ["9", "0", "1", "2"]}]}
+
+    for bad in ([9, -1], [9, "1a"], [9, 1000]):
+        bad_client = SimpleNamespace(request=AsyncMock(return_value={"labels": bad}))
+        with pytest.raises(ValueError, match="部件图编号抄录格式不完整"):
+            await read_part_labels(bad_client, [("p1/r0", asset)], tmp_path)
+
+
+def test_schema_relaxed_bounds_still_enforce_semantic_constraints():
+    from app.services.document_graph.schema import Evidence, Fact
+    from pydantic import ValidationError
+
+    ev = Evidence(
+        page=1,
+        text_ids=[f"l{i}" for i in range(18)],
+        region_ids=[f"r{i}" for i in range(6)],
+    )
+    assert len(ev.text_ids) == 18
+    assert len(ev.region_ids) == 6
+
+    long_fact = Fact(
+        subject="e0",
+        predicate="has_parameter",
+        attribute="Video Resolution",
+        value="x" * 600,
+        evidence=[Evidence(page=1, text_ids=["l0"])],
+    )
+    assert len(long_fact.value) == 600
+
+    with pytest.raises(ValidationError):
+        Evidence(page=1, text_ids=[f"l{i}" for i in range(33)])
+    with pytest.raises(ValidationError):
+        Evidence(page=1, region_ids=[f"r{i}" for i in range(9)])
+    with pytest.raises(ValidationError):
+        Fact(
+            subject="e0",
+            predicate="has_parameter",
+            attribute="Video Resolution",
+            value="x" * 1501,
+            evidence=[Evidence(page=1, text_ids=["l0"])],
+        )
+    with pytest.raises(ValidationError):
+        Evidence(page=1, text_ids=["l0"], region_ids=[], visual_label="1")
+
+
+async def test_extract_salvage_proposal_isolates_invalid_facts_and_handles_e0_variants(tmp_path):
+    bdir = tmp_path / "upstream"
+    _write_synthetic_drone_bundle(bdir)
+    out = tmp_path / "source"
+    bundle = prepare_from_bundle(bdir, out, model_slug="testdrone-x1")
+    manual = bundle["manuals"][0]
+    sec_case = next(c for c in bundle["cases"] if c["kind"] == "section")
+    p4 = manual["pages"]["4"]
+    l4 = next(
+        r["id"].rsplit(":", 1)[-1]
+        for r in p4["lines"]
+        if "O3 video transmission" in r["text"]
+    )
+
+    # 1) Mixed valid/invalid facts + same-model e0 alias ("TestDrone X1 飞行器")
+    mixed_raw = {
+        "entities": [
+            {
+                "key": "e0",
+                "surface_text": "TestDrone X1 飞行器",
+                "entity_type": "product",
+                "evidence": [{"page": 4, "text_ids": [l4]}],
+            },
+            {
+                "key": "e1",
+                "surface_text": "O3 video transmission",
+                "entity_type": "technology",
+                "evidence": [{"page": 4, "text_ids": [l4]}],
+            },
+        ],
+        "facts": [
+            {
+                "subject": "e0",
+                "predicate": "uses",
+                "object": "e1",
+                "evidence": [{"page": 4, "text_ids": [l4]}],
+            },
+            {
+                "subject": "e0",
+                "predicate": "indicates",
+                "value": "Full",
+                "led_pattern": ["steady"] * 4,
+                "operating_state": "charging",
+                "evidence": [{"page": 4, "text_ids": [l4], "region_ids": []}],
+            },
+            {
+                "subject": "e0",
+                "predicate": "uses",
+                "object": "e1",
+                "evidence": [{"page": 4, "text_ids": [l4], "region_ids": [], "visual_label": "1"}],
+            },
+            {
+                "subject": "e0",
+                "predicate": "has_parameter",
+                "attribute": "Weight",
+                "value": "610g",
+                "visual_label": "1",
+                "evidence": [{"page": 4, "text_ids": [l4]}],
+            },
+            {
+                "subject": "e0",
+                "predicate": "has_parameter",
+                "object": "e1",
+                "attribute": "Tech",
+                "evidence": [{"page": 4, "text_ids": [l4]}],
+            },
+            {
+                "subject": "e0",
+                "predicate": "indicates",
+                "value": "Full",
+                "led_pattern": ["steady"] * 4,
+                "qualifiers": {"led_pattern": ["off"] * 4},
+                "operating_state": "charging",
+                "evidence": [{"page": 4, "text_ids": [l4], "region_ids": ["r0"]}],
+            },
+        ],
+    }
+
+    calls = []
+
+    async def fake_text_mixed(system, payload, *, root, stage):
+        calls.append((stage, payload))
+        if stage == "text_extraction":
+            return mixed_raw
+        return {
+            "entities": [{"key": "e1", "accepted": True, "reason": "ok"}],
+            "facts": [{"index": 0, "supported": True, "reason": "ok"}],
+        }
+
+    client = SimpleNamespace(request=AsyncMock(), request_text=fake_text_mixed, settings=None)
+    res = await extract(bundle, sec_case, client, out)
+    assert len([c for c in calls if c[0] == "text_extraction"]) == 2
+    assert "format_correction" in calls[1][1]
+    assert [e["key"] for e in res["entities"]] == ["e0", "e1"]
+    assert len(res["facts"]) == 1
+    assert res["facts"][0]["proposal"]["predicate"] == "uses"
+    assert len(res["rejected"]) == 5
+    assert all(r["kind"] == "fact" and r["reason"].startswith("schema:") for r in res["rejected"])
+    validate_result(bundle, sec_case, res, res["review"]["policy"], root=out)
+
+    # 2) Different product in e0 (e.g., "DJI RC Mini AG") is remapped, not merged into root e0
+    parts_case = next(c for c in bundle["cases"] if c["kind"] == "parts")
+    p3 = manual["pages"]["3"]
+    l3_cam = next(r["id"].rsplit(":", 1)[-1] for r in p3["lines"] if "Gimbal Camera" in r["text"])
+    r3_id = p3["regions"][0]["id"].rsplit(":", 1)[-1]
+    other_product_raw = {
+        "entities": [
+            {
+                "key": "e0",
+                "surface_text": "Gimbal Camera",
+                "entity_type": "component",
+                "evidence": [{"page": 3, "text_ids": [l3_cam], "region_ids": [r3_id]}],
+            },
+            {
+                "key": "e1",
+                "surface_text": "Vision Sensor",
+                "entity_type": "component",
+                "evidence": [{"page": 3, "text_ids": [l3_cam], "region_ids": [r3_id]}],
+            },
+        ],
+        "facts": [
+            {
+                "subject": "e0",
+                "predicate": "connected_to",
+                "object": "e1",
+                "evidence": [{"page": 3, "text_ids": [l3_cam], "region_ids": [r3_id]}],
+            }
+        ],
+    }
+
+    async def fake_text_remap(system, payload, *, root, stage):
+        if stage == "text_extraction":
+            return other_product_raw
+        return {
+            "entities": [
+                {"key": e["key"], "accepted": True, "reason": "ok"} for e in payload["entities"]
+            ],
+            "facts": [{"index": 0, "supported": True, "reason": "ok"}],
+        }
+
+    remap_client = SimpleNamespace(
+        request=AsyncMock(return_value={"observations": [], "labels": [1]}),
+        request_text=fake_text_remap,
+        settings=None,
+    )
+    remap_res = await extract(bundle, parts_case, remap_client, out)
+    assert remap_res["entities"][0]["canonical_name"] == "TestDrone X1"
+    remapped_keys = {e["key"] for e in remap_res["entities"][1:]}
+    assert remapped_keys == {"e1", "e3"}
+    assert remap_res["facts"][0]["proposal"]["subject"] == "e3"
+    assert remap_res["facts"][0]["proposal"]["object"] == "e1"
+    validate_result(bundle, parts_case, remap_res, remap_res["review"]["policy"], root=out)
+
+
+async def test_vector_index_uses_embed_batch_and_skips_unchanged_source(tmp_path, monkeypatch):
+    bdir = tmp_path / "upstream"
+    _write_synthetic_drone_bundle(bdir)
+    artifacts_root = tmp_path / "runs"
+    source_root = artifacts_root / "x1/source"
+    bundle = prepare_from_bundle(bdir, source_root, model_slug="testdrone-x1")
+    manual = bundle["manuals"][0]
+    sec_case = next(c for c in bundle["cases"] if c["kind"] == "section")
+    p4 = manual["pages"]["4"]
+    l4 = next(
+        r["id"].rsplit(":", 1)[-1]
+        for r in p4["lines"]
+        if "O3 video transmission" in r["text"]
+    )
+
+    async def run_extract(case, entities, facts):
+        async def fake_text(system, payload, *, root, stage):
+            if stage == "text_extraction":
+                return {"entities": entities, "facts": facts}
+            return {
+                "entities": [{"key": e["key"], "accepted": True, "reason": "ok"} for e in entities],
+                "facts": [
+                    {"index": i, "supported": True, "reason": "ok"} for i in range(len(facts))
+                ],
+            }
+
+        client = SimpleNamespace(
+            request=AsyncMock(return_value={"observations": [], "labels": [1]}),
+            request_text=fake_text,
+            settings=None,
+        )
+        return await extract(bundle, case, client, source_root)
+
+    sec_res = await run_extract(
+        sec_case,
+        [
+            {
+                "key": "e1",
+                "surface_text": "O3 video transmission",
+                "entity_type": "technology",
+                "evidence": [{"page": 4, "text_ids": [l4]}],
+            }
+        ],
+        [
+            {
+                "subject": "e0",
+                "predicate": "uses",
+                "object": "e1",
+                "evidence": [{"page": 4, "text_ids": [l4]}],
+            }
+        ],
+    )
+    cases_output = {sec_case["id"]: sec_res}
+    for c in bundle["cases"]:
+        if c["id"] not in cases_output:
+            cases_output[c["id"]] = await run_extract(c, [], [])
+
+    store = _InMemoryDocGraphStore(artifacts_root, "x1/source", bundle, {"cases": cases_output})
+    import app.services.document_graph.semantic as sem_mod
+
+    monkeypatch.setattr(
+        sem_mod,
+        "verify",
+        lambda s, sid: {"verified": True, "build_id": s.build_id},
+    )
+
+    class _BatchTrackingEmbedding(_FakeSemanticEmbedding):
+        def __init__(self):
+            self.batch_calls: list[int] = []
+            self.single_calls = 0
+
+        def embed(self, text: str) -> list[float]:
+            self.single_calls += 1
+            return super().embed(text)
+
+        def embed_batch(self, texts: list[str]) -> list[list[float]]:
+            self.batch_calls.append(len(texts))
+            return [super(_BatchTrackingEmbedding, self).embed(t) for t in texts]
+
+    emb = _BatchTrackingEmbedding()
+    vidx = DocumentGraphVectorIndex("memory://batch-skip-test", "test_batch_skip", emb)
+
+    first = vidx.sync_source(store, manual["id"])
+    assert first["skipped"] is False
+    assert first["entities_indexed"] == 2
+    assert first["facts_indexed"] == 1
+    assert emb.batch_calls == [3]
+    assert emb.single_calls == 0
+
+    second = vidx.sync_source(store, manual["id"])
+    assert second["skipped"] is True
+    assert emb.batch_calls == [3]
+
+    forced = vidx.sync_source(store, manual["id"], force=True)
+    assert forced["skipped"] is False
+    assert emb.batch_calls == [3, 3]

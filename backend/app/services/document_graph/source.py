@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from app.services.video_graph.identity import stable_hash
@@ -225,9 +226,21 @@ def prepare(selection_path, output, *, source_root=None):
     return load_bundle(root)
 
 
-def load_bundle(root, *, manual_id=None):
+@lru_cache(maxsize=32)
+def _cached_bundle_json(source_json_path: str, mtime_ns: int, size: int):
+    return read_json(Path(source_json_path))
+
+
+def load_bundle(root, *, manual_id=None, verify_assets=True):
     root = Path(root)
-    data = read_json(root / "source.json")
+    manifest_path = root / "source.json"
+    if not verify_assets:
+        stat = manifest_path.stat()
+        data = _cached_bundle_json(str(manifest_path.resolve()), stat.st_mtime_ns, stat.st_size)
+        if manual_id is not None and not any(m["id"] == manual_id for m in data.get("manuals", [])):
+            raise ValueError("来源包中缺少指定手册")
+        return data
+    data = read_json(manifest_path)
     if data.get("source_hash") != stable_hash(
         {k: v for k, v in data.items() if k != "source_hash"}
     ):

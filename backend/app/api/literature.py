@@ -36,7 +36,6 @@ async def create_literature_run(
     options = payload.model_dump(exclude={"query"})
     run = await repo.create_run(payload.query, options)
     await session.commit()
-    await session.refresh(run)
     return LiteratureRunRead.model_validate(run)
 
 
@@ -125,7 +124,6 @@ async def cancel_literature_run(run_id: uuid.UUID, session: SessionDep) -> Liter
         raise HTTPException(status_code=404, detail="Literature run not found")
     await repo.cancel_run(run)
     await session.commit()
-    await session.refresh(run)
     return LiteratureRunRead.model_validate(run)
 
 

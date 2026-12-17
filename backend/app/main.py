@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -6,6 +7,11 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.router import api_router
+from app.services.answer_generation import close_shared_llm_clients
+from app.services.embeddings import close_shared_embedding_clients
+from app.services.graph_storage import close_shared_graph_resources
+from app.services.reranking import close_shared_rerank_clients
+from app.services.retrieval import close_shared_qdrant_clients
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -46,6 +52,7 @@ API_PATH_PREFIXES = (
     "/document-library",
     "/ifixit-media",
     "/drones",
+    "/firmware",
     "/document-graph",
     "/forum-graph",
     "/video-graph",
@@ -85,8 +92,20 @@ def _add_frontend_static_routes(app: FastAPI, frontend_dist_dir: Path) -> None:
         return FileResponse(index_file)
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        close_shared_graph_resources()
+        close_shared_qdrant_clients()
+        close_shared_embedding_clients()
+        await close_shared_rerank_clients()
+        await close_shared_llm_clients()
+
+
 def create_app(frontend_dist_dir: Path | None = None) -> FastAPI:
-    app = FastAPI(title="Intelligence RAG API", version="0.1.0")
+    app = FastAPI(title="Intelligence RAG API", version="0.1.0", lifespan=_lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],

@@ -19,6 +19,7 @@ class SearchRepository:
         filter_json: dict[str, Any],
         mode: str,
         top_k: int,
+        commit: bool = True,
     ) -> SearchQuery:
         search_query = SearchQuery(
             raw_query=raw_query,
@@ -35,8 +36,10 @@ class SearchRepository:
             result_count=None,
         )
         self.session.add(search_query)
-        await self.session.commit()
-        await self.session.refresh(search_query)
+        if commit:
+            await self.session.commit()
+        else:
+            await self.session.flush()
         return search_query
 
     async def update_search_query_optimization(
@@ -46,24 +49,26 @@ class SearchRepository:
         optimized: QueryOptimizationResponse,
         used_agent: bool,
         trace: dict[str, Any],
+        search_query: SearchQuery | None = None,
+        commit: bool = True,
     ) -> SearchQuery:
-        search_query = await self.get_search_query(search_query_id)
-        if search_query is None:
+        target = search_query or await self.get_search_query(search_query_id)
+        if target is None:
             raise ValueError(f"Search query not found: {search_query_id}")
 
-        search_query.optimized_query_text = optimized.optimized_query_text
-        search_query.keyword_terms_json = list(optimized.keyword_terms)
-        search_query.entity_hints_json = list(optimized.entity_hints)
-        search_query.time_hints_json = dict(optimized.time_hints_json)
-        search_query.used_agent = used_agent
-        search_query.query_trace_json = dict(trace)
-        search_query.result_summary_json = {
+        target.optimized_query_text = optimized.optimized_query_text
+        target.keyword_terms_json = list(optimized.keyword_terms)
+        target.entity_hints_json = list(optimized.entity_hints)
+        target.time_hints_json = dict(optimized.time_hints_json)
+        target.used_agent = used_agent
+        target.query_trace_json = dict(trace)
+        target.result_summary_json = {
             "query_intent": optimized.query_intent,
             "confidence": optimized.confidence,
         }
-        await self.session.commit()
-        await self.session.refresh(search_query)
-        return search_query
+        if commit:
+            await self.session.commit()
+        return target
 
     async def update_search_query_retrieval(
         self,
@@ -71,24 +76,26 @@ class SearchRepository:
         search_query_id: UUID,
         result_count: int,
         retrieval_trace: dict[str, Any],
+        search_query: SearchQuery | None = None,
+        commit: bool = True,
     ) -> SearchQuery:
-        search_query = await self.get_search_query(search_query_id)
-        if search_query is None:
+        target = search_query or await self.get_search_query(search_query_id)
+        if target is None:
             raise ValueError(f"Search query not found: {search_query_id}")
 
-        search_query.query_trace_json = {
-            **dict(search_query.query_trace_json),
+        target.query_trace_json = {
+            **dict(target.query_trace_json),
             "retrieval": dict(retrieval_trace),
         }
-        search_query.result_summary_json = {
-            **dict(search_query.result_summary_json),
+        target.result_summary_json = {
+            **dict(target.result_summary_json),
             "result_count": result_count,
             "retrieval": dict(retrieval_trace),
         }
-        search_query.result_count = result_count
-        await self.session.commit()
-        await self.session.refresh(search_query)
-        return search_query
+        target.result_count = result_count
+        if commit:
+            await self.session.commit()
+        return target
 
     async def get_search_query(self, search_query_id: UUID) -> SearchQuery | None:
         return cast(
@@ -97,70 +104,28 @@ class SearchRepository:
         )
 
     async def record_generation(
-        self, search_query_id: UUID, *, answer: str, generation: dict[str, Any],
+        self,
+        search_query_id: UUID,
+        *,
+        answer: str,
+        generation: dict[str, Any],
         supporting_evidence: list[dict[str, Any]],
+        search_query: SearchQuery | None = None,
+        commit: bool = True,
     ) -> SearchQuery:
-        query = await self.get_search_query(search_query_id)
+        query = search_query or await self.get_search_query(search_query_id)
         if query is None:
             raise ValueError("Search query not found")
         query.query_trace_json = {**query.query_trace_json, "generation": generation}
         query.result_summary_json = {
-            **query.result_summary_json, "answer": answer,
-            "generation": generation, "supporting_evidence": supporting_evidence,
+            **query.result_summary_json,
+            "answer": answer,
+            "generation": generation,
+            "supporting_evidence": supporting_evidence,
         }
-        await self.session.commit()
-        await self.session.refresh(query)
+        if commit:
+            await self.session.commit()
         return query
-
-
-async def create_search_query(
-    session: AsyncSession,
-    *,
-    raw_query: str,
-    filter_json: dict[str, Any],
-    mode: str,
-    top_k: int,
-) -> SearchQuery:
-    return await SearchRepository(session).create_search_query(
-        raw_query=raw_query,
-        filter_json=filter_json,
-        mode=mode,
-        top_k=top_k,
-    )
-
-
-async def update_search_query_optimization(
-    session: AsyncSession,
-    *,
-    search_query_id: UUID,
-    optimized: QueryOptimizationResponse,
-    used_agent: bool,
-    trace: dict[str, Any],
-) -> SearchQuery:
-    return await SearchRepository(session).update_search_query_optimization(
-        search_query_id=search_query_id,
-        optimized=optimized,
-        used_agent=used_agent,
-        trace=trace,
-    )
-
-
-async def update_search_query_retrieval(
-    session: AsyncSession,
-    *,
-    search_query_id: UUID,
-    result_count: int,
-    retrieval_trace: dict[str, Any],
-) -> SearchQuery:
-    return await SearchRepository(session).update_search_query_retrieval(
-        search_query_id=search_query_id,
-        result_count=result_count,
-        retrieval_trace=retrieval_trace,
-    )
-
-
-async def get_search_query(session: AsyncSession, search_query_id: UUID) -> SearchQuery | None:
-    return await SearchRepository(session).get_search_query(search_query_id)
 
 
 async def create_agent_call(
@@ -198,5 +163,4 @@ async def create_agent_call(
     )
     session.add(agent_call)
     await session.commit()
-    await session.refresh(agent_call)
     return agent_call

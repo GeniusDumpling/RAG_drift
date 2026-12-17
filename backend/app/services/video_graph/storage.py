@@ -3,6 +3,7 @@
 import json
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 from app.schemas.video_graph import ChunkExtraction
 from app.services.graph_storage import Neo4jStore
@@ -33,6 +34,13 @@ def now_ms():
     return int(datetime.now(UTC).timestamp() * 1000)
 
 
+_READY_CACHE: set[tuple[int, str]] = set()
+
+
+def clear_ready_cache() -> None:
+    _READY_CACHE.clear()
+
+
 class GraphStore(Neo4jStore):
     def __init__(self, settings):
         self.unified = bool(getattr(settings, "unified_graph_enabled", False))
@@ -60,9 +68,13 @@ class GraphStore(Neo4jStore):
         )
 
     def ensure_ready(self):
+        key = (id(self.driver), self.database)
+        if key in _READY_CACHE:
+            return
         rows = self.read('MATCH (m:VGMigration {id:"postgres-import"}) RETURN m.complete AS ready')
         if rows and not rows[0]["ready"]:
             raise ValueError("Neo4j 历史导入尚未完成，请先完成导入和校验")
+        _READY_CACHE.add(key)
 
     def refresh_shared(self, material):
         """Reproject a reviewed active build after an adapter upgrade, without extraction."""
@@ -111,6 +123,15 @@ class GraphStore(Neo4jStore):
                 "CREATE INDEX vgbuild_queue IF NOT EXISTS "
                 "FOR (n:VGBuild) ON (n.status, n.lease_until)"
             ).consume()
+            for name, label, props in (
+                ("vgvideo_active", "VGVideo", "n.active_build_id, n.withdrawn"),
+                ("vgalias_normalized", "VGAlias", "n.normalized_alias"),
+                ("vgentity_type", "VGEntity", "n.entity_type"),
+                ("vgrelation_predicate", "VGRelation", "n.predicate"),
+            ):
+                session.run(
+                    f"CREATE INDEX {name} IF NOT EXISTS FOR (n:{label}) ON ({props})"
+                ).consume()
 
     @staticmethod
     def lock(tx, video_id):
@@ -279,6 +300,17 @@ class GraphStore(Neo4jStore):
                 return dict(row["b"]), token
         return None
 
+    def renew_lease(self, build_id, video_id, token):
+        """Lightweight heartbeat that extends lease_until without rewriting output_json."""
+        with self.transaction() as tx:
+            self.lock(tx, video_id)
+            self.owned(tx, build_id, token)
+            tx.run(
+                "MATCH (b:VGBuild {id:$id}) SET b.lease_until=$until",
+                id=str(build_id),
+                until=now_ms() + LEASE_SECONDS * 1000,
+            ).consume()
+
     def checkpoint(self, build_id, video_id, token, output):
         with self.transaction() as tx:
             self.lock(tx, video_id)
@@ -420,11 +452,16 @@ class GraphStore(Neo4jStore):
     def publish(tx, material, build_id, output):
         # Delete only this build's projection. Other videos and historical builds survive.
         tx.run(
-            "MATCH (b:VGBuild {id:$id})-[:HAS_MENTION|HAS_EVIDENCE]->(n) " "DETACH DELETE n",
+            "MATCH (b:VGBuild {id:$id})-[:HAS_MENTION|HAS_EVIDENCE]->(n) DETACH DELETE n",
             id=build_id,
         ).consume()
         if not output.get("assessment", {}).get("relevant"):
             return
+        entities: dict[str, dict[str, Any]] = {}
+        aliases: dict[str, dict[str, Any]] = {}
+        mentions: dict[str, dict[str, Any]] = {}
+        relations: dict[str, dict[str, Any]] = {}
+        evidences: dict[str, dict[str, Any]] = {}
         for chunk in material.extraction_chunks:
             raw = output.get("chunks", {}).get(str(chunk.id))
             if raw is None:
@@ -439,43 +476,39 @@ class GraphStore(Neo4jStore):
             for entity in extraction.entities:
                 identity = entity_identity(entity, material)
                 eid = str(identity.id)
-                name = identity.name
-                tx.run(
-                    "MERGE (e:VGEntity {id:$id}) ON CREATE SET e.name=$name, "
-                    "e.canonical_name=$name,e.entity_type=$kind,e.scope_key=$scope",
-                    id=eid,
-                    name=name,
-                    kind=entity.entity_type,
-                    scope=identity.scope_key,
-                ).consume()
+                entities.setdefault(
+                    eid,
+                    {
+                        "id": eid,
+                        "name": identity.name,
+                        "kind": entity.entity_type,
+                        "scope": identity.scope_key,
+                    },
+                )
                 for scope, alias in {
                     (identity.alias_scope, entity.surface_text),
                     (identity.scope_key, identity.name),
                 }:
-                    aid = digest([entity.entity_type, scope, normalized_name(alias), eid])
-                    tx.run(
-                        "MATCH (e:VGEntity {id:$id}) MERGE (a:VGAlias {id:$aid}) "
-                        "ON CREATE SET a.surface_text=$surface,a.normalized_alias=$normalized, "
-                        "a.entity_type=$kind,a.scope_key=$scope "
-                        "MERGE (a)-[:ALIAS_OF]->(e)",
-                        id=eid,
-                        aid=aid,
-                        surface=alias,
-                        normalized=normalized_name(alias),
-                        kind=entity.entity_type,
-                        scope=scope,
-                    ).consume()
+                    norm_alias = normalized_name(alias)
+                    aid = digest([entity.entity_type, scope, norm_alias, eid])
+                    aliases.setdefault(
+                        aid,
+                        {
+                            "eid": eid,
+                            "aid": aid,
+                            "surface": alias,
+                            "normalized": norm_alias,
+                            "kind": entity.entity_type,
+                            "scope": scope,
+                        },
+                    )
                 entity_ids[entity.key] = eid
                 start, end = locate_quote(chunk.text, entity.surface_text)
                 mid = digest([build_id, str(chunk.id), eid, start, end])
-                tx.run(
-                    "MATCH (b:VGBuild {id:$bid}),(e:VGEntity {id:$eid}) "
-                    "MERGE (m:VGMention {id:$id}) SET m += $props "
-                    "MERGE (b)-[:HAS_MENTION]->(m) MERGE (m)-[:REFERS_TO]->(e)",
-                    bid=build_id,
-                    eid=eid,
-                    id=mid,
-                    props={
+                mentions[mid] = {
+                    "id": mid,
+                    "eid": eid,
+                    "props": {
                         "content_item_id": str(material.id),
                         "content_chunk_id": str(chunk.id),
                         "surface_text": entity.surface_text,
@@ -491,7 +524,7 @@ class GraphStore(Neo4jStore):
                         "identity_quote": entity.identity_quote,
                         "attributes_json": encode(entity.attributes),
                     },
-                ).consume()
+                }
             for relation in extraction.relations:
                 subject, obj = entity_ids[relation.subject], entity_ids[relation.object]
                 if subject == obj:
@@ -500,32 +533,24 @@ class GraphStore(Neo4jStore):
                 rid = str(uuid.uuid5(ENTITY_NAMESPACE, key))
                 start, end = locate_quote(chunk.text, relation.quote)
                 quote = chunk.text[start:end]
-                evid = digest([build_id, rid, str(chunk.id), digest(quote), relation.assertion])
+                quote_hash = digest(quote)
+                evid = digest([build_id, rid, str(chunk.id), quote_hash, relation.assertion])
                 evid = str(uuid.uuid5(ENTITY_NAMESPACE, evid))
-                tx.run(
-                    "MATCH (s:VGEntity {id:$subject}),(o:VGEntity {id:$object}) "
-                    "MERGE (r:VGRelation {id:$id}) SET r.predicate=$predicate, "
-                    "r.relation_key=$key,r.qualifiers_json=$qualifiers "
-                    "MERGE (r)-[:SUBJECT]->(s) MERGE (r)-[:OBJECT]->(o) "
-                    "MERGE (s)-[f:VG_FACT {id:$id}]->(o) SET f.predicate=$predicate",
-                    subject=subject,
-                    object=obj,
-                    id=rid,
-                    predicate=relation.predicate,
-                    key=key,
-                    qualifiers=encode(relation.qualifiers),
-                ).consume()
-                tx.run(
-                    "MATCH (b:VGBuild {id:$bid}),(r:VGRelation {id:$rid}) "
-                    "MERGE (e:VGEvidence {id:$id}) SET e += $props "
-                    "MERGE (b)-[:HAS_EVIDENCE]->(e) MERGE (e)-[:SUPPORTS]->(r)",
-                    bid=build_id,
-                    rid=rid,
-                    id=evid,
-                    props={
+                relations[rid] = {
+                    "id": rid,
+                    "subject": subject,
+                    "object": obj,
+                    "predicate": relation.predicate,
+                    "key": key,
+                    "qualifiers": encode(relation.qualifiers),
+                }
+                evidences[evid] = {
+                    "id": evid,
+                    "rid": rid,
+                    "props": {
                         "content_chunk_id": str(chunk.id),
                         "quote": quote,
-                        "quote_hash": digest(quote),
+                        "quote_hash": quote_hash,
                         "char_start": start,
                         "char_end": end,
                         "start_seconds": chunk.start_seconds,
@@ -534,4 +559,50 @@ class GraphStore(Neo4jStore):
                         "confidence": relation.confidence,
                         "caption_source": material.caption_source,
                     },
-                ).consume()
+                }
+        if entities:
+            tx.run(
+                "UNWIND $rows AS row "
+                "MERGE (e:VGEntity {id:row.id}) ON CREATE SET e.name=row.name, "
+                "e.canonical_name=row.name,e.entity_type=row.kind,e.scope_key=row.scope",
+                rows=list(entities.values()),
+            ).consume()
+        if aliases:
+            tx.run(
+                "UNWIND $rows AS row "
+                "MATCH (e:VGEntity {id:row.eid}) MERGE (a:VGAlias {id:row.aid}) "
+                "ON CREATE SET a.surface_text=row.surface,a.normalized_alias=row.normalized, "
+                "a.entity_type=row.kind,a.scope_key=row.scope "
+                "MERGE (a)-[:ALIAS_OF]->(e)",
+                rows=list(aliases.values()),
+            ).consume()
+        if mentions:
+            tx.run(
+                "MATCH (b:VGBuild {id:$bid}) "
+                "UNWIND $rows AS row "
+                "MATCH (e:VGEntity {id:row.eid}) "
+                "MERGE (m:VGMention {id:row.id}) SET m += row.props "
+                "MERGE (b)-[:HAS_MENTION]->(m) MERGE (m)-[:REFERS_TO]->(e)",
+                bid=build_id,
+                rows=list(mentions.values()),
+            ).consume()
+        if relations:
+            tx.run(
+                "UNWIND $rows AS row "
+                "MATCH (s:VGEntity {id:row.subject}),(o:VGEntity {id:row.object}) "
+                "MERGE (r:VGRelation {id:row.id}) SET r.predicate=row.predicate, "
+                "r.relation_key=row.key,r.qualifiers_json=row.qualifiers "
+                "MERGE (r)-[:SUBJECT]->(s) MERGE (r)-[:OBJECT]->(o) "
+                "MERGE (s)-[f:VG_FACT {id:row.id}]->(o) SET f.predicate=row.predicate",
+                rows=list(relations.values()),
+            ).consume()
+        if evidences:
+            tx.run(
+                "MATCH (b:VGBuild {id:$bid}) "
+                "UNWIND $rows AS row "
+                "MATCH (r:VGRelation {id:row.rid}) "
+                "MERGE (e:VGEvidence {id:row.id}) SET e += row.props "
+                "MERGE (b)-[:HAS_EVIDENCE]->(e) MERGE (e)-[:SUPPORTS]->(r)",
+                bid=build_id,
+                rows=list(evidences.values()),
+            ).consume()

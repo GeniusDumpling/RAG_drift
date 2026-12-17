@@ -6,6 +6,7 @@ from app.api import (
     document_graph,
     document_library,
     drones,
+    firmware,
     forum_graph,
     health,
     ifixit_media,
@@ -30,6 +31,7 @@ api_router.include_router(document_graph.router)
 api_router.include_router(forum_graph.router)
 api_router.include_router(knowledge_graph.router)
 api_router.include_router(drones.router)
+api_router.include_router(firmware.router)
 api_router.include_router(literature.router)
 api_router.include_router(supplier.router)
 api_router.include_router(scheduled_tasks.router)

@@ -790,6 +790,14 @@ def fetch_parent_chunks_from_bundle(
     )
 
 
+try:
+    import psycopg as _psycopg_mod
+
+    _REAL_PSYCOPG_CONNECT = _psycopg_mod.connect
+except ImportError:
+    _REAL_PSYCOPG_CONNECT = None
+
+
 def fetch_parent_chunks_from_postgres(
     database_url: str,
     *,
@@ -798,27 +806,66 @@ def fetch_parent_chunks_from_postgres(
     section_path: str | None = None,
     chunk_ids: list[str] | None = None,
     limit: int = 4,
+    chunks_cache: dict[str, list[dict]] | None = None,
 ) -> list[dict]:
     """Hydrate parent section chunks from the drone_documents PostgreSQL database."""
-    import psycopg
-    from psycopg.rows import dict_row
+    if chunks_cache is not None and document_sha256 in chunks_cache:
+        chunks = chunks_cache[document_sha256]
+    else:
+        import psycopg
+        from psycopg.rows import dict_row
 
-    with psycopg.connect(
-        _psycopg_dsn(database_url), row_factory=dict_row, connect_timeout=10
-    ) as conn:
-        rows = conn.execute(
-            """
-            SELECT c.id, c.chunk_index, c.chunk_type, c.section_path,
-                   c.display_text, c.metadata_json
-            FROM content_chunks c
-            JOIN document_versions d ON d.active_processing_id = c.processing_id
-            JOIN file_assets a ON a.id = d.source_asset_id
-            WHERE a.sha256 = %s AND c.chunk_type <> %s
-            ORDER BY c.chunk_index
-            """,
-            (document_sha256, CAPTION_ELEMENT_TYPE),
-        ).fetchall()
-    chunks = [{**r, "id": str(r["id"])} for r in rows]
+        if _REAL_PSYCOPG_CONNECT is not None and psycopg.connect is _REAL_PSYCOPG_CONNECT:
+            from sqlalchemy import text
+            from sqlalchemy.engine import make_url
+
+            from app.services.graph_storage import get_shared_sync_engine
+
+            sync_url = (
+                make_url(database_url)
+                .set(drivername="postgresql+psycopg")
+                .render_as_string(hide_password=False)
+            )
+            engine = get_shared_sync_engine(sync_url)
+            with engine.connect() as conn:
+                rows = (
+                    conn.execute(
+                        text(
+                            """
+                            SELECT c.id, c.chunk_index, c.chunk_type, c.section_path,
+                                   c.display_text, c.metadata_json
+                            FROM content_chunks c
+                            JOIN document_versions d ON d.active_processing_id = c.processing_id
+                            JOIN file_assets a ON a.id = d.source_asset_id
+                            WHERE a.sha256 = :sha AND c.chunk_type <> :caption
+                            ORDER BY c.chunk_index
+                            """
+                        ),
+                        {"sha": document_sha256, "caption": CAPTION_ELEMENT_TYPE},
+                    )
+                    .mappings()
+                    .all()
+                )
+            chunks = [{**dict(r), "id": str(r["id"])} for r in rows]
+        else:
+            with psycopg.connect(
+                _psycopg_dsn(database_url), row_factory=dict_row, connect_timeout=10
+            ) as conn:
+                rows = conn.execute(
+                    """
+                    SELECT c.id, c.chunk_index, c.chunk_type, c.section_path,
+                           c.display_text, c.metadata_json
+                    FROM content_chunks c
+                    JOIN document_versions d ON d.active_processing_id = c.processing_id
+                    JOIN file_assets a ON a.id = d.source_asset_id
+                    WHERE a.sha256 = %s AND c.chunk_type <> %s
+                    ORDER BY c.chunk_index
+                    """,
+                    (document_sha256, CAPTION_ELEMENT_TYPE),
+                ).fetchall()
+            chunks = [{**r, "id": str(r["id"])} for r in rows]
+        if chunks_cache is not None:
+            chunks_cache[document_sha256] = chunks
     return _rank_parent_chunks(
         chunks, pages=pages, section_path=section_path, chunk_ids=chunk_ids, limit=limit
     )

@@ -10,7 +10,7 @@ from app.core.config import Settings
 from app.core.llm_config import LLMSettings
 from app.literature.llm import LiteratureLLM
 from app.services.answer_generation import LLMAnswerClient
-from app.services.video_graph import LLMVideoExtractor
+from app.services.video_graph.extraction import LLMVideoExtractor
 
 ROOT = Path(__file__).resolve().parents[2]
 

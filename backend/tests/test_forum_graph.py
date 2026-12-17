@@ -917,7 +917,7 @@ async def test_source_change_fail_closed(session, source, settings, engine, stor
     m = load_material(session, item.id)
     assert not queries.verify(store, session, m.source_id)["verified"]
     with pytest.raises(ValueError):
-        queries.retrieve(store, session, "GPS")
+        queries.retrieve(store, session, "GPS", verify_readback=True)
 
 
 async def test_expired_worker_cannot_checkpoint_or_publish(

@@ -1,6 +1,5 @@
 """Query only active projections; evidence keeps contradictory assertions separate."""
 
-import uuid
 
 from sqlalchemy import func, select
 
@@ -339,38 +338,93 @@ class GraphQueries:
             "WHERE $query CONTAINS a.normalized_alias "
             "AND (coalesce(a.scope_key,'') IN ['', 'v2:global'] "
             "OR ($content_id IS NOT NULL AND a.scope_key='v2:video:'+$content_id)) "
-            "RETURN DISTINCT a.normalized_alias AS alias,e.id AS id "
-            "ORDER BY size(alias) DESC,id LIMIT 20",
+            "RETURN DISTINCT a.normalized_alias AS alias,e AS entity "
+            "ORDER BY size(alias) DESC,e.id LIMIT 20",
             content_id=cid,
             query=normalized_name(request.query),
         )
         nodes, edges, truncated = {}, {}, False
-        for eid in dict.fromkeys(row["id"] for row in aliases):
-            graph = self.get_graph(
-                session,
-                entity_id=uuid.UUID(eid),
-                content_id=request.content_item_id,
-                hops=1,
-                max_nodes=50,
-                max_edges=100,
+        seed_ids = []
+        if cid and aliases:
+            vrows = self.store.read(ACTIVE + "RETURN v", content_id=cid)
+            if not vrows:
+                return GraphRetrieveResponse(
+                    graph=GraphData(nodes=[], edges=[]), evidence=[], context=""
+                )
+            nodes["video:" + cid] = GraphNode(
+                id="video:" + cid,
+                label=vrows[0]["v"].get("title") or "视频",
+                kind="video",
+                content_item_id=request.content_item_id,
             )
-            truncated |= graph.truncated
-            for node in graph.nodes:
-                if node.id not in nodes and len(nodes) >= 80:
+
+        def add_entity(e):
+            nodes[e["id"]] = GraphNode(
+                id=e["id"],
+                label=e.get("canonical_name") or e["name"],
+                kind="entity",
+                entity_type=e["entity_type"],
+            )
+
+        for row in aliases:
+            entity = row["entity"]
+            eid = entity["id"]
+            if eid in nodes:
+                continue
+            if len(nodes) >= 80:
+                truncated = True
+                break
+            add_entity(entity)
+            seed_ids.append(eid)
+
+        if seed_ids:
+            rel_rows = self.store.read(
+                EVIDENCE
+                + "MATCH (r)-[:SUBJECT]->(s:VGEntity),(r)-[:OBJECT]->(o:VGEntity) "
+                "WHERE (s.id IN $frontier OR o.id IN $frontier) "
+                "RETURN r,s,o,count(ev) AS count, "
+                'sum(CASE WHEN ev.assertion="asserted" THEN 1 ELSE 0 END) AS asserted, '
+                'sum(CASE WHEN ev.assertion="uncertain" THEN 1 ELSE 0 END) AS uncertain, '
+                'sum(CASE WHEN ev.assertion="negated" THEN 1 ELSE 0 END) AS negated '
+                "ORDER BY count DESC,r.id LIMIT 200",
+                content_id=cid,
+                frontier=seed_ids,
+            )
+            for row in rel_rows:
+                r, s, o = row["r"], row["s"], row["o"]
+                if r["id"] in edges:
+                    continue
+                if len(edges) >= 160:
+                    truncated = True
+                    break
+                missing = {s["id"], o["id"]} - nodes.keys()
+                if len(nodes) + len(missing) > 80:
                     truncated = True
                     continue
-                nodes[node.id] = node
-            for edge in graph.edges:
-                if edge.source in nodes and edge.target in nodes and len(edges) < 160:
-                    edges[edge.id] = edge
-                else:
-                    truncated = True
-        rows = self.store.read(
-            EVIDENCE + "WHERE r.id IN $ids RETURN ev,b,v,r "
-            "ORDER BY ev.confidence DESC,ev.id LIMIT $limit",
-            content_id=cid,
-            ids=[e.id for e in edges.values() if e.kind == "relation"],
-            limit=request.top_k * 5,
+                add_entity(s)
+                add_entity(o)
+                edges[r["id"]] = GraphEdge(
+                    id=r["id"],
+                    source=s["id"],
+                    target=o["id"],
+                    predicate=r["predicate"],
+                    kind="relation",
+                    evidence_count=row["count"],
+                    assertions={k: row[k] for k in ("asserted", "uncertain", "negated")},
+                    qualifiers=decode(r.get("qualifiers_json")),
+                )
+
+        relation_ids = [e.id for e in edges.values() if e.kind == "relation"]
+        rows = (
+            self.store.read(
+                EVIDENCE + "WHERE r.id IN $ids RETURN ev,b,v,r "
+                "ORDER BY ev.confidence DESC,ev.id LIMIT $limit",
+                content_id=cid,
+                ids=relation_ids,
+                limit=request.top_k * 5,
+            )
+            if relation_ids
+            else []
         )
         evidence, blocks, seen, used = [], [], set(), 0
         for row in rows:

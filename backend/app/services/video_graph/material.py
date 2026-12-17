@@ -6,6 +6,7 @@ import math
 import re
 import uuid
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 from sqlalchemy import select
@@ -55,7 +56,7 @@ class VideoMaterial:
     caption_language: str | None
     chunks: tuple[VideoChunk, ...]
 
-    @property
+    @cached_property
     def fingerprint(self) -> str:
         return digest(
             {
@@ -78,7 +79,7 @@ class VideoMaterial:
             }
         )
 
-    @property
+    @cached_property
     def extraction_chunks(self) -> tuple[VideoChunk, ...]:
         transcripts = tuple(c for c in self.chunks if c.evidence_type == "transcript_segment")
         return transcripts or tuple(c for c in self.chunks if c.evidence_type == "video_summary")

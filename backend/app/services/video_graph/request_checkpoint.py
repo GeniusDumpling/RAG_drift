@@ -41,15 +41,16 @@ class RequestCheckpoint:
             except (TypeError, ValueError):
                 response = None
             if isinstance(response, dict) and cached.get("response_hash") == stable_hash(response):
-                return json.loads(json.dumps(response)), True
+                return response, True
             rows.pop(key, None)
         response = compute()
         if not isinstance(response, dict):
             raise ValueError("阶段检查点只接受JSON对象")
         # JSONB reorders object keys. Preserve original nested key order so rebuilding
         # a downstream user-message JSON string produces exactly the same request.
+        serialized = json.dumps(response, ensure_ascii=False)
         rows[key] = {
-            "response_json": json.dumps(response, ensure_ascii=False),
+            "response_json": serialized,
             "response_hash": stable_hash(response),
         }
         try:
@@ -57,4 +58,4 @@ class RequestCheckpoint:
         except Exception:
             rows.pop(key, None)
             raise
-        return json.loads(json.dumps(response)), False
+        return json.loads(serialized), False

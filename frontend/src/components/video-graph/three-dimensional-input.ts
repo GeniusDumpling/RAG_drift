@@ -8,16 +8,31 @@ type Callbacks = {
   selected: () => string; showLabels: () => boolean; error: () => void;
 };
 
+function projectWithMatrices(
+  position: ArrayLike<number>,
+  view: ArrayLike<number>,
+  perspective: ArrayLike<number>,
+  width: number,
+  height: number,
+) {
+  const px = position[0] ?? 0;
+  const py = position[1] ?? 0;
+  const pz = position[2] ?? 0;
+  const vx = view[0] * px + view[4] * py + view[8] * pz + view[12];
+  const vy = view[1] * px + view[5] * py + view[9] * pz + view[13];
+  const vz = view[2] * px + view[6] * py + view[10] * pz + view[14];
+  const vw = view[3] * px + view[7] * py + view[11] * pz + view[15];
+  const cx = perspective[0] * vx + perspective[4] * vy + perspective[8] * vz + perspective[12] * vw;
+  const cy = perspective[1] * vx + perspective[5] * vy + perspective[9] * vz + perspective[13] * vw;
+  const cw = perspective[3] * vx + perspective[7] * vy + perspective[11] * vz + perspective[15] * vw;
+  return { x: (cx / cw + 1) * width / 2, y: (1 - cy / cw) * height / 2, depth: cw };
+}
+
 /** Project all three coordinates: G's general canvas2Viewport utility drops Z. */
 export function project3D(graph: Graph, position: ArrayLike<number>) {
   const camera = graph.getCanvas().getCamera();
-  const multiply = (matrix: ArrayLike<number>, vector: number[]) => [0, 1, 2, 3].map((row) =>
-    matrix[row] * vector[0] + matrix[row + 4] * vector[1]
-    + matrix[row + 8] * vector[2] + matrix[row + 12] * vector[3]);
-  const clip = multiply(camera.getPerspective(), multiply(camera.getViewTransform(), [...Array.from(position), 1]));
   const [width, height] = graph.getSize();
-  return { x: (clip[0] / clip[3] + 1) * width / 2,
-    y: (1 - clip[1] / clip[3]) * height / 2, depth: clip[3] };
+  return projectWithMatrices(position, camera.getViewTransform(), camera.getPerspective(), width, height);
 }
 
 /** Convert screen movement with the projection's actual axis signs (G flips Y). */
@@ -77,25 +92,42 @@ export function bindInput3D(graph: Graph, host: HTMLElement, callbacks: Callback
   let disposed = false;
   let hovered: Hit | null = null;
   let frame = 0;
+  let hoverFrame = 0;
+  let pendingHover: { x: number; y: number } | null = null;
+  let dragFrame = 0;
+  let pendingDragDelta: { id: string; dx: number; dy: number; dz: number } | null = null;
   let queue = Promise.resolve();
   let pressed: { x: number; y: number; startX: number; startY: number; hit: Hit | null; moved: boolean } | null = null;
   let lastNodeClick: { id: string; x: number; y: number; time: number } | null = null;
   const names = new Map<string, HTMLSpanElement>();
+  let previousHighlighted = new Set<string>();
+  let cachedRect: DOMRect | null = null;
 
   function projectedNodes(): Hit[] {
-    const scale = Math.abs(graph.getCanvas().getCamera().getPerspective()[5]) * graph.getSize()[1] / 2;
-    return graph.getNodeData().map((node) => {
-      const point = project3D(graph, graph.getElementPosition(node.id));
+    const camera = graph.getCanvas().getCamera();
+    const view = camera.getViewTransform();
+    const perspective = camera.getPerspective();
+    const [width, height] = graph.getSize();
+    const scale = Math.abs(perspective[5]) * height / 2;
+    const out: Hit[] = [];
+    for (const node of graph.getNodeData()) {
+      const point = projectWithMatrices(graph.getElementPosition(node.id), view, perspective, width, height);
+      if (point.depth <= 0) continue;
       const size = graph.getElementRenderStyle(node.id).size;
       const radius = (Array.isArray(size) ? size[0] : Number(size)) / 2 * scale / point.depth;
-      return { ...point, radius, id: node.id, kind: 'node' as const };
-    }).filter((node) => node.depth > 0);
+      out.push({ ...point, radius, id: node.id, kind: 'node' });
+    }
+    return out;
   }
   function hitTest(x: number, y: number): Hit | null {
     const nodes = projectedNodes();
-    const node = nodes.filter((item) => Math.hypot(item.x - x, item.y - y) <= Math.max(5, item.radius))
-      .sort((a, b) => a.depth - b.depth)[0];
-    if (node) return node;
+    let bestNode: Hit | null = null;
+    for (const item of nodes) {
+      if (Math.hypot(item.x - x, item.y - y) <= Math.max(5, item.radius)) {
+        if (!bestNode || item.depth < bestNode.depth) bestNode = item;
+      }
+    }
+    if (bestNode) return bestNode;
     const positions = new Map(nodes.map((item) => [item.id, item]));
     let closest: Hit | null = null;
     let distance = 4;
@@ -116,11 +148,16 @@ export function bindInput3D(graph: Graph, host: HTMLElement, callbacks: Callback
   }
   function updateLabels() {
     if (disposed || graph.destroyed || !graph.rendered) return;
+    const camera = graph.getCanvas().getCamera();
+    const view = camera.getViewTransform();
+    const perspective = camera.getPerspective();
+    const [width, height] = graph.getSize();
+    const showAll = callbacks.showLabels();
     const visible = new Set<string>();
     for (const node of graph.getNodeData()) {
       const states = graph.getElementState(node.id);
-      if (!callbacks.showLabels() && !states.includes('selected') && hovered?.id !== node.id) continue;
-      const point = project3D(graph, graph.getElementPosition(node.id));
+      if (!showAll && !states.includes('selected') && hovered?.id !== node.id) continue;
+      const point = projectWithMatrices(graph.getElementPosition(node.id), view, perspective, width, height);
       if (point.depth <= 0) continue;
       visible.add(node.id);
       let name = names.get(node.id);
@@ -147,38 +184,43 @@ export function bindInput3D(graph: Graph, host: HTMLElement, callbacks: Callback
     if (hovered?.id === hit?.id) return;
     hovered = hit;
     callbacks.hover(hit?.kind === 'node' ? hit.id : null);
-    const activeNodes = new Set<string>();
-    const activeEdges = new Set<string>();
+    const activeIds = new Set<string>();
     if (hit?.kind === 'node') {
-      activeNodes.add(hit.id);
+      activeIds.add(hit.id);
       for (const edge of graph.getRelatedEdgesData(hit.id)) {
         if (!edge.id) continue;
-        activeEdges.add(edge.id); activeNodes.add(edge.source); activeNodes.add(edge.target);
+        activeIds.add(edge.id); activeIds.add(edge.source); activeIds.add(edge.target);
       }
     }
     const highlightedEdge = hit?.kind === 'edge' ? hit.id : '';
+    const nextHighlighted = new Set(activeIds);
+    if (highlightedEdge) nextHighlighted.add(highlightedEdge);
+    const affected = new Set<string>([...previousHighlighted, ...nextHighlighted]);
+    previousHighlighted = nextHighlighted;
+    if (!affected.size) { scheduleLabels(); return; }
     queue = queue.then(async () => {
       if (disposed || graph.destroyed) return;
       const states: Record<string, string[]> = {};
-      for (const item of [...graph.getNodeData(), ...graph.getEdgeData()]) {
-        if (!item.id) continue;
-        const previous = graph.getElementState(item.id);
+      for (const id of affected) {
+        const previous = graph.getElementState(id);
         const next = previous.filter((state) => !['active', 'hovered', 'inactive'].includes(state));
-        if (activeNodes.has(item.id) || activeEdges.has(item.id)) next.push('active');
-        if (highlightedEdge === item.id) next.push('hovered');
-        if (next.join() !== previous.join()) states[item.id] = next;
+        if (activeIds.has(id)) next.push('active');
+        if (highlightedEdge === id) next.push('hovered');
+        if (next.join() !== previous.join()) states[id] = next;
       }
       if (Object.keys(states).length) await graph.setElementState(states, false);
       scheduleLabels();
     }).catch(() => { if (!disposed) callbacks.error(); });
   }
   function position(event: PointerEvent | MouseEvent) {
-    const rect = surface.getBoundingClientRect();
+    const rect = cachedRect ?? surface.getBoundingClientRect();
     return [event.clientX - rect.x, event.clientY - rect.y];
   }
+  const invalidateRect = () => { cachedRect = null; };
   const down = (event: PointerEvent) => {
     if (event.button !== 0) return;
     event.preventDefault(); event.stopPropagation();
+    cachedRect = surface.getBoundingClientRect();
     const [x, y] = position(event);
     pressed = { x, y, startX: x, startY: y, hit: hitTest(x, y), moved: false };
     surface.setPointerCapture(event.pointerId);
@@ -186,7 +228,19 @@ export function bindInput3D(graph: Graph, host: HTMLElement, callbacks: Callback
   const move = (event: PointerEvent) => {
     event.stopPropagation();
     const [x, y] = position(event);
-    if (!pressed) { hover(hitTest(x, y), x, y); return; }
+    if (!pressed) {
+      pendingHover = { x, y };
+      if (!hoverFrame) {
+        hoverFrame = requestAnimationFrame(() => {
+          hoverFrame = 0;
+          if (disposed || graph.destroyed || pressed || !pendingHover) return;
+          const pt = pendingHover;
+          pendingHover = null;
+          hover(hitTest(pt.x, pt.y), pt.x, pt.y);
+        });
+      }
+      return;
+    }
     const dx = x - pressed.x, dy = y - pressed.y;
     pressed.x = x; pressed.y = y;
     if (Math.hypot(x - pressed.startX, y - pressed.startY) > 3) pressed.moved = true;
@@ -199,9 +253,26 @@ export function bindInput3D(graph: Graph, host: HTMLElement, callbacks: Callback
       const delta = screenDelta3D(graph, node, dx, dy);
       if (pressed.hit?.kind === 'node') {
         const id = pressed.hit.id;
-        queue = queue.then(async () => {
-          if (!disposed && !graph.destroyed) await graph.translateElementBy(id, delta, false);
-        }).catch(() => { if (!disposed) callbacks.error(); });
+        if (pendingDragDelta && pendingDragDelta.id === id) {
+          pendingDragDelta.dx += delta[0];
+          pendingDragDelta.dy += delta[1];
+          pendingDragDelta.dz += delta[2];
+        } else {
+          pendingDragDelta = { id, dx: delta[0], dy: delta[1], dz: delta[2] };
+        }
+        if (!dragFrame) {
+          dragFrame = requestAnimationFrame(() => {
+            dragFrame = 0;
+            const batch = pendingDragDelta;
+            pendingDragDelta = null;
+            if (!batch || disposed || graph.destroyed) return;
+            queue = queue.then(async () => {
+              if (!disposed && !graph.destroyed) {
+                await graph.translateElementBy(batch.id, [batch.dx, batch.dy, batch.dz], false);
+              }
+            }).catch(() => { if (!disposed) callbacks.error(); });
+          });
+        }
       } else {
         // Looking at a focal point reconstructs a world-up camera. Restore the
         // existing basis so panning beyond a pole keeps the flipped view intact.
@@ -244,7 +315,12 @@ export function bindInput3D(graph: Graph, host: HTMLElement, callbacks: Callback
     if (surface.hasPointerCapture(event.pointerId)) surface.releasePointerCapture(event.pointerId);
     scheduleLabels();
   };
-  const leave = () => { if (!pressed) hover(null); };
+  const leave = () => {
+    cachedRect = null;
+    pendingHover = null;
+    if (hoverFrame) { cancelAnimationFrame(hoverFrame); hoverFrame = 0; }
+    if (!pressed) hover(null);
+  };
   const doubleClick = (event: MouseEvent) => {
     const [x, y] = position(event);
     const recent = lastNodeClick && event.timeStamp - lastNodeClick.time < 500
@@ -255,10 +331,15 @@ export function bindInput3D(graph: Graph, host: HTMLElement, callbacks: Callback
   };
   const wheel = (event: WheelEvent) => {
     event.preventDefault(); event.stopPropagation();
-    const [minimum, maximum] = graph.getZoomRange() ?? [1, 8];
-    const zoom = graph.getZoom() * Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) * 0.005);
-    void zoom3D(graph, Math.max(minimum, Math.min(maximum, zoom)));
+    const factor = Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) * 0.005);
+    queue = queue.then(async () => {
+      if (disposed || graph.destroyed) return;
+      const [minimum, maximum] = graph.getZoomRange() ?? [1, 8];
+      const zoom = graph.getZoom() * factor;
+      await zoom3D(graph, Math.max(minimum, Math.min(maximum, zoom)));
+    }).catch(() => { if (!disposed) callbacks.error(); });
   };
+  surface.addEventListener('pointerenter', () => { cachedRect = surface.getBoundingClientRect(); });
   surface.addEventListener('pointerdown', down);
   surface.addEventListener('pointermove', move);
   surface.addEventListener('pointerup', up);
@@ -266,11 +347,16 @@ export function bindInput3D(graph: Graph, host: HTMLElement, callbacks: Callback
   surface.addEventListener('pointerleave', leave);
   surface.addEventListener('dblclick', doubleClick);
   surface.addEventListener('wheel', wheel, { passive: false });
+  window.addEventListener('resize', invalidateRect);
   graph.on('afterdraw', scheduleLabels); graph.on('aftertransform', scheduleLabels);
   scheduleLabels();
   return () => {
-    disposed = true; cancelAnimationFrame(frame);
+    disposed = true;
+    cancelAnimationFrame(frame);
+    cancelAnimationFrame(hoverFrame);
+    cancelAnimationFrame(dragFrame);
+    window.removeEventListener('resize', invalidateRect);
     graph.off('afterdraw', scheduleLabels); graph.off('aftertransform', scheduleLabels);
-    surface.remove(); names.clear();
+    surface.remove(); names.clear(); previousHighlighted.clear();
   };
 }

@@ -312,8 +312,15 @@ class LiteratureRepository:
         return grouped
 
     async def artifacts_for_run(self, run_id: uuid.UUID) -> list[LiteratureArtifact]:
+        from sqlalchemy.orm import defer
+
         rows = await self.session.scalars(
             select(LiteratureArtifact)
+            .options(
+                defer(LiteratureArtifact.binary_data),
+                defer(LiteratureArtifact.text_data),
+                defer(LiteratureArtifact.json_data),
+            )
             .where(LiteratureArtifact.literature_run_id == run_id)
             .order_by(LiteratureArtifact.created_at.asc())
         )

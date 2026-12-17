@@ -111,14 +111,16 @@ def test_structured_multi_source_success_and_grounded_metadata(monkeypatch):
         }
     )
     setup_verifier(monkeypatch, raw)
+    monkeypatch.setattr(supplier_verify, "search", lambda *a: {"references": [DOCS[1]]})
     result = supplier_verify.verify_supplier(
         "secret-key",
-        {"supplier": "FLIR", "sources": [d["url"] for d in DOCS]},
+        {"supplier": "FLIR", "sources": [DOCS[0]["url"]]},
         {},
         {},
         {"fetch_limit": 2, "fetch_delay": 0},
     )
     assert result["models"] == ["X10"]
+    assert result["verdict"] == "确认"
     assert result["evidence_years"] == [2023]
     assert len(result["evidence_items"]) == 2
     assert result["raw_response"] == raw
@@ -126,6 +128,28 @@ def test_structured_multi_source_success_and_grounded_metadata(monkeypatch):
     assert "secret-key" not in saved
     documents = json.loads(saved)["source_documents"]
     assert [(d["url"], d["body"]) for d in documents] == [(d["url"], d["body"]) for d in DOCS]
+
+
+def test_original_source_alone_leaves_relation_pending(monkeypatch):
+    doc = DOCS[0]
+    raw = json.dumps(
+        {
+            "verdict": "确认",
+            "confidence": "明确",
+            "evidence": [{"url": doc["url"], "quote": doc["body"]}],
+        }
+    )
+    setup_verifier(monkeypatch, raw)
+    result = supplier_verify.verify_supplier(
+        "secret-key",
+        {"supplier": "FLIR", "sources": [doc["url"]]},
+        {},
+        {},
+        {"fetch_delay": 0},
+    )
+    assert result["verdict"] == "待确认"
+    assert result["confidence"] == "疑似"
+    assert "尚无新增来源佐证" in result["evidence"]
 
 
 def test_parse_failure_preserves_raw_response_source_text_and_counters(monkeypatch):

@@ -39,6 +39,7 @@ from app.services.embeddings import EmbeddingService, build_embedding_service
 from app.services.reranking import rerank_evidence
 from app.services.retrieval import retrieve_evidence
 
+_REAL_BUILD_EMBEDDING_SERVICE = build_embedding_service
 logger = logging.getLogger(__name__)
 
 
@@ -68,31 +69,46 @@ class SearchService:
     def embedding(self) -> EmbeddingService:
         # Social messages must also work when retrieval credentials are unavailable.
         if self._embedding is None:
-            self._embedding = build_embedding_service(self.settings)
+            if build_embedding_service is _REAL_BUILD_EMBEDDING_SERVICE:
+                self._embedding = build_embedding_service(self.settings, online=True)
+            else:
+                self._embedding = build_embedding_service(self.settings)
         return self._embedding
 
     async def search(self, request: SearchRequest) -> SearchResponse:
         if request.mode != "search":
             raise UnsupportedSearchModeError("Use /answer for answer mode when it is available")
 
-        query, evidence = await self._retrieve(request)
-        return SearchResponse(query=query, evidence=evidence)
+        query_orm, evidence, _ = await self._retrieve(request)
+        return SearchResponse(query=SearchQueryRead.model_validate(query_orm), evidence=evidence)
 
     async def answer(self, request: AnswerRequest) -> AnswerResponse:
-        async with aclosing(self.stream_answer(request)) as events:
-            async for event in events:
-                if event["event"] == "done":
-                    return AnswerResponse.model_validate(event["data"])
+        completed: list[AnswerResponse] = []
+        async with aclosing(self._stream_answer_internal(request, completed)) as events:
+            async for _event in events:
+                pass
+        if completed:
+            return completed[0]
         raise RuntimeError("Answer pipeline did not complete")
 
     async def stream_answer(self, request: AnswerRequest) -> AsyncGenerator[dict[str, Any], None]:
+        async for event in self._stream_answer_internal(request, None):
+            yield event
+
+    async def _stream_answer_internal(
+        self,
+        request: AnswerRequest,
+        completed_out: list[AnswerResponse] | None,
+    ) -> AsyncGenerator[dict[str, Any], None]:
         started = perf_counter()
         repo = SearchRepository(self.session)
         chat = ChatRepository(self.session)
         turn: ChatTurn | None = None
         turn_id = None
+        query_orm = None
         query: SearchQueryRead | None = None
         evidence: list[EvidenceObject] = []
+        serialized_evidence: list[dict[str, Any]] = []
         text = ""
         generation_started: float | None = None
         generation = GenerationInfo(model=self.settings.llm_model)
@@ -105,7 +121,11 @@ class SearchService:
             if request.session_id is not None:
                 turn = await chat.begin_turn(request.session_id, request.query)
                 turn_id = turn.id
-                if not intent and not explicit_topic_switch(request.query):
+                if (
+                    not intent
+                    and not explicit_topic_switch(request.query)
+                    and contextual_followup(request.query)
+                ):
                     history = await chat.history(request.session_id)
             client = LLMAnswerClient(
                 base_url=self.settings.base_url,
@@ -114,7 +134,8 @@ class SearchService:
                 timeout_seconds=self.settings.agent_timeout_seconds,
             )
             if intent:
-                query = await self._conversation_query(request, intent)
+                query_orm = await self._conversation_query(request, intent)
+                query = SearchQueryRead.model_validate(query_orm)
                 generation.reranking = {"status": "skipped", "reason": "conversation"}
                 context = AnswerContext([], "", [])
             else:
@@ -144,7 +165,10 @@ class SearchService:
                 generation.history_used = bool(history)
                 generation.retrieval_query = retrieval_query
                 retrieval_started = perf_counter()
-                query, hits = await self._retrieve(request, retrieval_query=retrieval_query)
+                query_orm, hits, chunk_texts = await self._retrieve(
+                    request, retrieval_query=retrieval_query
+                )
+                query = SearchQueryRead.model_validate(query_orm)
                 generation.timings["retrieval_ms"] = round(
                     (perf_counter() - retrieval_started) * 1000
                 )
@@ -160,7 +184,13 @@ class SearchService:
                 if self.settings.reranker_provider != "none":
                     yield {"event": "status", "data": {"stage": "reranking"}}
                 rerank_started = perf_counter()
-                reranked = await rerank_evidence(self.session, retrieval_query, hits, self.settings)
+                reranked = await rerank_evidence(
+                    self.session,
+                    retrieval_query,
+                    hits,
+                    self.settings,
+                    chunk_texts=chunk_texts,
+                )
                 generation.timings["rerank_ms"] = round((perf_counter() - rerank_started) * 1000)
                 generation.reranking = reranked.trace
                 context_started = perf_counter()
@@ -177,15 +207,17 @@ class SearchService:
             generation.context_chunk_ids = context.chunk_ids
             if generation.graph_retrieval:
                 generation.graph_retrieval["selected_chunk_ids"] = [
-                    str(item.chunk_id) for item in evidence
+                    str(item.chunk_id)
+                    for item in evidence
                     if item.graph_evidence or item.forum_graph_evidence
                 ]
+            serialized_evidence = [e.model_dump(mode="json") for e in evidence]
             yield {
                 "event": "evidence",
                 "data": {
                     "query_id": str(query.id),
                     "turn_id": str(turn.id) if turn else None,
-                    "supporting_evidence": [e.model_dump(mode="json") for e in evidence],
+                    "supporting_evidence": serialized_evidence,
                 },
             }
             yield {"event": "status", "data": {"stage": "generating"}}
@@ -235,11 +267,14 @@ class SearchService:
                 generation.citation_check = validate_citations(text, len(evidence)).to_trace()
             generation.latency_ms = round((perf_counter() - generation_started) * 1000)
             generation.total_latency_ms = round((perf_counter() - started) * 1000)
+            serialized_generation = generation.model_dump(mode="json")
             updated = await repo.record_generation(
                 query.id,
                 answer=text,
-                generation=generation.model_dump(mode="json"),
-                supporting_evidence=[e.model_dump(mode="json") for e in evidence],
+                generation=serialized_generation,
+                supporting_evidence=serialized_evidence,
+                search_query=query_orm,
+                commit=turn is None,
             )
             response = AnswerResponse(
                 query=SearchQueryRead.model_validate(updated),
@@ -250,9 +285,19 @@ class SearchService:
                 turn_id=turn.id if turn else None,
             )
             if turn is not None:
-                await chat.finish_turn(turn, response)
+                await chat.finish_turn(
+                    turn,
+                    response,
+                    serialized_evidence=serialized_evidence,
+                    serialized_generation=serialized_generation,
+                    commit=True,
+                )
             finished = True
-            yield {"event": "done", "data": response.model_dump(mode="json")}
+            if completed_out is not None:
+                completed_out.append(response)
+                yield {"event": "done", "data": None}
+            else:
+                yield {"event": "done", "data": response.model_dump(mode="json")}
         except (asyncio.CancelledError, GeneratorExit):
             generation.status = "cancelled"
             generation.reason = "client_disconnected"
@@ -272,12 +317,14 @@ class SearchService:
                             generation.latency_ms = round(
                                 (perf_counter() - generation_started) * 1000
                             )
+                        final_generation = generation.model_dump(mode="json")
                         if query is not None:
                             await repo.record_generation(
                                 query.id,
                                 answer=text,
-                                generation=generation.model_dump(mode="json"),
-                                supporting_evidence=[e.model_dump(mode="json") for e in evidence],
+                                generation=final_generation,
+                                supporting_evidence=serialized_evidence,
+                                commit=turn_id is None,
                             )
                         if turn_id is not None:
                             turn = await self.session.get(ChatTurn, turn_id)
@@ -300,11 +347,14 @@ class SearchService:
                                 status=generation.status,
                                 partial_answer=text,
                                 reason=generation.reason,
+                                serialized_evidence=serialized_evidence,
+                                serialized_generation=final_generation,
+                                commit=True,
                             )
                     except Exception:
                         logger.exception("Could not persist interrupted answer")
 
-    async def _conversation_query(self, request: AnswerRequest, intent: str) -> SearchQueryRead:
+    async def _conversation_query(self, request: AnswerRequest, intent: str):
         """Keep the existing response/audit contract without executing retrieval."""
         repo = SearchRepository(self.session)
         item = await repo.create_search_query(
@@ -312,9 +362,11 @@ class SearchService:
             filter_json=_filter_json(request),
             mode=request.mode,
             top_k=request.top_k,
+            commit=False,
         )
         await repo.update_search_query_optimization(
             search_query_id=item.id,
+            search_query=item,
             used_agent=False,
             optimized=QueryOptimizationResponse(
                 optimized_query_text=request.query,
@@ -326,20 +378,22 @@ class SearchService:
                 trace_summary_json={},
             ),
             trace={"routing": {"mode": "conversation", "intent": intent}},
+            commit=False,
         )
-        item = await repo.update_search_query_retrieval(
+        return await repo.update_search_query_retrieval(
             search_query_id=item.id,
+            search_query=item,
             result_count=0,
             retrieval_trace={"status": "skipped", "reason": "conversation"},
+            commit=True,
         )
-        return SearchQueryRead.model_validate(item)
 
     async def _retrieve(
         self,
         request: SearchRequest | AnswerRequest,
         *,
         retrieval_query: str | None = None,
-    ) -> tuple[SearchQueryRead, list[EvidenceObject]]:
+    ) -> tuple[Any, list[EvidenceObject], dict[str, str]]:
         repo = SearchRepository(self.session)
         filter_json = _filter_json(request)
         search_query = await repo.create_search_query(
@@ -347,6 +401,7 @@ class SearchService:
             filter_json=filter_json,
             mode=request.mode,
             top_k=request.top_k,
+            commit=False,
         )
 
         optimized = (
@@ -363,9 +418,11 @@ class SearchService:
         used_agent = not bool(trace.get("fallback"))
         await repo.update_search_query_optimization(
             search_query_id=search_query.id,
+            search_query=search_query,
             optimized=optimized,
             used_agent=used_agent,
             trace=trace,
+            commit=False,
         )
 
         # Overfetch for answers so source diversity is decided before the final evidence cap.
@@ -391,10 +448,12 @@ class SearchService:
         )
         updated_query = await repo.update_search_query_retrieval(
             search_query_id=search_query.id,
+            search_query=search_query,
             result_count=len(retrieval_result.evidence),
             retrieval_trace=retrieval_result.trace,
+            commit=True,
         )
-        return SearchQueryRead.model_validate(updated_query), retrieval_result.evidence
+        return updated_query, retrieval_result.evidence, retrieval_result.chunk_texts
 
     def _optimize_query(
         self,
@@ -409,7 +468,9 @@ class SearchService:
                 filters=filters,
                 mode=mode,
             )
-            return QueryOptimizationResponse.model_validate(agent_response.model_dump())
+            if isinstance(agent_response, QueryOptimizationResponse):
+                return agent_response
+            return QueryOptimizationResponse.model_validate(agent_response)
         except (RuntimeError, ValidationError, ValueError) as exc:
             return _fallback_optimization(raw_query=raw_query, error_message=str(exc))
 

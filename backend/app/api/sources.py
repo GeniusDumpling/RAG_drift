@@ -19,9 +19,6 @@ from app.schemas.sources import (
     SourceSiteUpdate,
 )
 
-VALID_RUN_STATUSES = {"queued", "running", "success", "partial", "failed"}
-VALID_TRIGGER_TYPES = {"manual", "cron", "backfill"}
-
 router = APIRouter()
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 LimitQuery = Annotated[int, Query(ge=1, le=100)]
@@ -33,7 +30,6 @@ async def create_source(payload: SourceSiteCreate, session: SessionDep) -> Sourc
     repo = SourcesRepository(session)
     source = await repo.create_source(payload.model_dump())
     await session.commit()
-    await session.refresh(source)
     return SourceSiteRead.model_validate(source)
 
 
@@ -71,7 +67,6 @@ async def update_source(
     if source is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
     await session.commit()
-    await session.refresh(source)
     return SourceSiteRead.model_validate(source)
 
 
@@ -83,7 +78,6 @@ async def create_job(payload: CrawlJobCreate, session: SessionDep) -> CrawlJobRe
 
     job = await repo.create_job(payload.model_dump())
     await session.commit()
-    await session.refresh(job)
     return CrawlJobRead.model_validate(job)
 
 
@@ -117,7 +111,6 @@ async def update_job(
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
     await session.commit()
-    await session.refresh(job)
     return CrawlJobRead.model_validate(job)
 
 
@@ -134,22 +127,13 @@ async def trigger_job(
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
 
-    trigger_type = "manual"
-    run_status = "queued"
-    if trigger_type not in VALID_TRIGGER_TYPES or run_status not in VALID_RUN_STATUSES:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Invalid run state",
-        )
-
     run = await repo.create_run_with_queued_event(
         job,
-        trigger_type=trigger_type,
-        status=run_status,
+        trigger_type="manual",
+        status="queued",
         seed_url=payload.seed_url,
     )
     await session.commit()
-    await session.refresh(run)
     return CrawlRunRead.model_validate(run)
 
 

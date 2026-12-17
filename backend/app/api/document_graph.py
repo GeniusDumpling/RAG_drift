@@ -1,5 +1,6 @@
 """Read-only multimodal document graph APIs; images are served from validated assets."""
 
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
@@ -13,6 +14,7 @@ from app.services.document_graph.display import DocumentDisplay
 from app.services.document_graph.storage import DocumentGraphStore
 from app.services.embeddings import build_embedding_service
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/document-graph", tags=["document-graph"])
 Digest = Annotated[str, Query(min_length=64, max_length=64, pattern="^[a-f0-9]{64}$")]
 
@@ -27,8 +29,10 @@ async def _query(callback):
         except LookupError as exc:
             raise HTTPException(status_code=404, detail="资源不存在") from exc
         except ValueError as exc:
+            logger.warning("Document graph value error: %s", exc)
             raise HTTPException(status_code=503, detail="文档图谱或图文资源不可用") from exc
         except Exception as exc:
+            logger.exception("Document graph query failed")
             raise HTTPException(status_code=503, detail="Neo4j 文档图谱暂不可用") from exc
 
     return await run_in_threadpool(run)
@@ -71,37 +75,19 @@ async def hybrid_retrieve(
 
     def run(store):
         vector_index, reason = _vector_index_or_reason(settings)
-        try:
-            result = semantic.hybrid_retrieve(
-                store,
-                q,
-                vector_index=vector_index,
-                source_id=source_id,
-                limit=limit,
-                expand_entities=expand_entities,
-                hydrate_parent=hydrate_parent,
-                document_database_url=settings.document_database_url,
-            )
-            if reason:
-                result["trace"]["fallback_reason"] = reason
-            return result
-        except ValueError:
-            raise
-        except Exception as exc:
-            if vector_index is None:
-                raise
-            result = semantic.hybrid_retrieve(
-                store,
-                q,
-                vector_index=None,
-                source_id=source_id,
-                limit=limit,
-                expand_entities=expand_entities,
-                hydrate_parent=hydrate_parent,
-                document_database_url=settings.document_database_url,
-            )
-            result["trace"]["fallback_reason"] = f"vector_backend_error:{type(exc).__name__}"
-            return result
+        result = semantic.hybrid_retrieve(
+            store,
+            q,
+            vector_index=vector_index,
+            source_id=source_id,
+            limit=limit,
+            expand_entities=expand_entities,
+            hydrate_parent=hydrate_parent,
+            document_database_url=settings.document_database_url,
+        )
+        if reason and "fallback_reason" not in result["trace"]:
+            result["trace"]["fallback_reason"] = reason
+        return result
 
     return await _query(run)
 

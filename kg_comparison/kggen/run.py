@@ -99,7 +99,6 @@ def run_experiment(
     base_url: str | None = None,
     temperature: float = 0.0,
     timeout: float = 120.0,
-    reasoning_effort: str = "none",
     response_cache_dir: Path | None = None,
     cache_only: bool = False,
     case_ids: list[str] | None = None,
@@ -172,7 +171,6 @@ def run_experiment(
             model=resolved_model,
             temperature=temperature,
             timeout_seconds=timeout,
-            reasoning_effort=reasoning_effort,
             cache=cache,
         )
 
@@ -358,7 +356,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-url", type=str, help="覆盖默认 BASE_URL")
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--timeout", type=float, default=120.0)
-    parser.add_argument("--reasoning-effort", default="none")
     parser.add_argument("--case-id", action="append", help="仅运行指定 case ID（可重复指定）")
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--retry-errors", action="store_true")
@@ -398,7 +395,6 @@ def main(argv: list[str] | None = None) -> int:
             base_url=args.base_url,
             temperature=args.temperature,
             timeout=args.timeout,
-            reasoning_effort=args.reasoning_effort,
             response_cache_dir=args.response_cache,
             cache_only=args.cache_only,
             case_ids=args.case_id,

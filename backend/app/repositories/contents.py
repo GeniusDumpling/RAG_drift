@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.db.base import utcnow
 from app.models.content import Author, ContentChunk, ContentItem, RawPage
@@ -173,6 +174,12 @@ class ContentsRepository:
         total = await self.session.scalar(select(func.count(ContentItem.id)).where(*where_clauses))
         result = await self.session.execute(
             select(ContentItem, RawPage.fetched_at, Author.display_name)
+            .options(
+                defer(ContentItem.raw_text),
+                defer(ContentItem.cleaned_text),
+                defer(ContentItem.metadata_json),
+                defer(ContentItem.search_tsv),
+            )
             .join(RawPage, ContentItem.raw_page_id == RawPage.id)
             .outerjoin(Author, ContentItem.author_id == Author.id)
             .where(*where_clauses)
@@ -187,25 +194,32 @@ class ContentsRepository:
         return records, int(total or 0)
 
     async def get_content_detail(self, content_item_id: uuid.UUID) -> ContentDetailRecord | None:
-        result = await self.session.execute(
+        base_query = (
             select(ContentItem, RawPage, SourceSite, CrawlRun, Author.display_name)
             .join(RawPage, ContentItem.raw_page_id == RawPage.id)
             .join(SourceSite, ContentItem.source_site_id == SourceSite.id)
             .join(CrawlRun, ContentItem.crawl_run_id == CrawlRun.id)
             .outerjoin(Author, ContentItem.author_id == Author.id)
-            .where(
-                or_(
-                    ContentItem.id == content_item_id,
-                    and_(
-                        ContentItem.metadata_json["forum_item_layout"].as_string() == "topic-v1",
-                        ContentItem.metadata_json["legacy_item_ids"].contains(
-                            [str(content_item_id)]
-                        ),
-                    ),
-                )
-            )
         )
-        row = result.one_or_none()
+        # Try primary key lookup first so PostgreSQL uses the PK index instead of
+        # falling into a full-table scan caused by ORing with an unindexed JSONB predicate.
+        row = (
+            await self.session.execute(base_query.where(ContentItem.id == content_item_id))
+        ).one_or_none()
+        if row is None:
+            row = (
+                await self.session.execute(
+                    base_query.where(
+                        and_(
+                            ContentItem.metadata_json["forum_item_layout"].as_string()
+                            == "topic-v1",
+                            ContentItem.metadata_json["legacy_item_ids"].contains(
+                                [str(content_item_id)]
+                            ),
+                        )
+                    )
+                )
+            ).one_or_none()
         if row is None:
             return None
 

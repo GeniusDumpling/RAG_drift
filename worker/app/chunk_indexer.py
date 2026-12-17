@@ -3,10 +3,6 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.config import get_settings
 from app.db.base import utcnow
 from app.models.content import ContentChunk, ContentItem
@@ -14,6 +10,9 @@ from app.models.control import CrawlRunEvent
 from app.services.chunking import BuiltChunk, build_chunks
 from app.services.embeddings import build_embedding_service
 from app.services.retrieval import QdrantIndexer
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass(frozen=True)
@@ -134,39 +133,81 @@ async def chunk_and_index_content_items(
         indexer=indexer,
         obsolete_vector_points=obsolete_vector_points,
     )
-    for content_chunk, content_item in chunks_to_index:
-        try:
-            point_id = indexer.upsert_chunk(
-                chunk_id=content_chunk.id,
-                embed_text=content_chunk.embed_text,
-                payload=_build_chunk_payload(
-                    content_item=content_item,
+    async def _index_individually(
+        batch: list[tuple[ContentChunk, ContentItem]],
+    ) -> tuple[int, int]:
+        local_embedded = 0
+        local_failed = 0
+        for content_chunk, content_item in batch:
+            try:
+                point_id = indexer.upsert_chunk(
                     chunk_id=content_chunk.id,
-                ),
-            )
-        except Exception as exc:
-            failed_count += 1
-            error_message = _error_message(exc)
-            _mark_chunk_failed(
+                    embed_text=content_chunk.embed_text,
+                    payload=_build_chunk_payload(
+                        content_item=content_item,
+                        chunk_id=content_chunk.id,
+                    ),
+                )
+            except Exception as exc:
+                local_failed += 1
+                error_message = _error_message(exc)
+                _mark_chunk_failed(
+                    content_chunk=content_chunk,
+                    backend_name=indexer.backend_name,
+                    error_message=error_message,
+                )
+                await _record_vector_index_failure_event(
+                    session=session,
+                    run_id=run_id,
+                    content_chunk=content_chunk,
+                    error_message=error_message,
+                )
+                continue
+            local_embedded += 1
+            _mark_chunk_success(
                 content_chunk=content_chunk,
                 backend_name=indexer.backend_name,
-                error_message=error_message,
+                point_id=point_id,
+                index_metadata=index_target.metadata,
             )
-            await _record_vector_index_failure_event(
-                session=session,
-                run_id=run_id,
-                content_chunk=content_chunk,
-                error_message=error_message,
-            )
-            continue
+        return local_embedded, local_failed
 
-        embedded_count += 1
-        _mark_chunk_success(
-            content_chunk=content_chunk,
-            backend_name=indexer.backend_name,
-            point_id=point_id,
-            index_metadata=index_target.metadata,
-        )
+    use_batch = (
+        callable(getattr(indexer, "upsert_chunks", None))
+        and getattr(type(indexer), "upsert_chunk", None) is QdrantIndexer.upsert_chunk
+    )
+    batch_size = 32
+    if use_batch and len(chunks_to_index) > 1:
+        for start in range(0, len(chunks_to_index), batch_size):
+            batch = chunks_to_index[start : start + batch_size]
+            batch_items = [
+                (
+                    content_chunk.id,
+                    content_chunk.embed_text,
+                    _build_chunk_payload(content_item=content_item, chunk_id=content_chunk.id),
+                )
+                for content_chunk, content_item in batch
+            ]
+            try:
+                point_ids = indexer.upsert_chunks(batch_items)
+            except Exception:
+                # Fall back to per-chunk indexing so a single bad chunk never fails its neighbors.
+                inc_embedded, inc_failed = await _index_individually(batch)
+                embedded_count += inc_embedded
+                failed_count += inc_failed
+                continue
+            for (content_chunk, _content_item), point_id in zip(batch, point_ids, strict=True):
+                embedded_count += 1
+                _mark_chunk_success(
+                    content_chunk=content_chunk,
+                    backend_name=indexer.backend_name,
+                    point_id=point_id,
+                    index_metadata=index_target.metadata,
+                )
+    else:
+        inc_embedded, inc_failed = await _index_individually(chunks_to_index)
+        embedded_count += inc_embedded
+        failed_count += inc_failed
 
     await session.commit()
     return ChunkIndexingResult(

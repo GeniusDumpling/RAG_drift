@@ -19,7 +19,7 @@ describe('Browser 2D exploration', () => {
     const { container } = render(<BrowserGraphCanvas {...handlers()} />);
     await screen.findByRole('button', { name: '实体 Alpha' });
     expect(container.querySelectorAll('[data-edge-id]')).toHaveLength(4);
-    const types = screen.getByLabelText('图谱类型与样式');
+    const types = screen.getByLabelText('实体类别筛选');
     expect(within(types).queryByText('关系')).not.toBeInTheDocument();
     expect(within(types).queryByRole('button', { name: /使用/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '导出 SVG' })).not.toBeInTheDocument();
@@ -30,6 +30,29 @@ describe('Browser 2D exploration', () => {
     expect(within(screen.getByRole('button', { name: '实体 Alpha' })).getByText('Alpha')).toBeInTheDocument();
     const sizes = [...container.querySelectorAll('[data-node-id]')].map(n => Number(n.querySelector('circle')?.getAttribute('r')));
     expect(sizes[0]).toBeGreaterThan(sizes[2]);
+  });
+  it('toggles a category and its incident relations from the overview', async () => {
+    const mixedGraph = { ...graph, nodes: graph.nodes.map(node =>
+      node.id === 'Gamma' ? { ...node, entity_type: 'fault' } : node),
+    };
+    const { container } = render(<BrowserGraphCanvas {...handlers()} graph={mixedGraph} />);
+    await screen.findByRole('button', { name: '实体 Alpha' });
+    const category = screen.getByRole('button', { name: '技术' });
+
+    expect(category).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(category);
+
+    expect(category).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByRole('button', { name: '实体 Alpha' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '实体 Gamma' })).toBeInTheDocument();
+    expect(container.querySelectorAll('[data-edge-id]')).toHaveLength(0);
+    expect(screen.queryByLabelText('类型样式设置')).not.toBeInTheDocument();
+
+    fireEvent.click(category);
+
+    expect(category).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '实体 Alpha' })).toBeInTheDocument();
+    expect(container.querySelectorAll('[data-edge-id]')).toHaveLength(4);
   });
   it('selects properties and offers pin/unpin, expand, dismiss and undo without modifying source data', async () => {
     const props = handlers();

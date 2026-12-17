@@ -1,8 +1,8 @@
+import logging
 import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -17,12 +17,14 @@ from app.schemas.video_graph import (
     GraphRetrieveResponse,
 )
 from app.services.graph_display import DEFAULT_MIN_COMPONENT_SIZE
+from app.services.graph_storage import get_shared_sync_engine
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/video-graph", tags=["video-graph"])
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 
 
-async def _query(session: AsyncSession, callback: Any) -> Any:
+async def _query(session: Any, callback: Any, *, need_source_db: bool = False) -> Any:
     settings = get_settings()
 
     def query_neo4j():
@@ -31,29 +33,31 @@ async def _query(session: AsyncSession, callback: Any) -> Any:
         from app.services.video_graph.queries import GraphQueries
         from app.services.video_graph.storage import GraphStore
 
-        engine = create_engine(settings.sync_database_url, pool_pre_ping=True)
         try:
-            with GraphStore(settings) as store, Session(engine) as source:
+            with GraphStore(settings) as store:
                 store.ensure_ready()
-                return callback(source, GraphQueries(store))
+                service = GraphQueries(store)
+                if need_source_db:
+                    engine = get_shared_sync_engine(settings.sync_database_url)
+                    with Session(engine) as source:
+                        return callback(source, service)
+                return callback(None, service)
         except (Neo4jError, ServiceUnavailable, ValueError) as exc:
+            logger.warning("Video graph query failed: %s", exc)
             raise HTTPException(
                 status_code=503, detail="Neo4j 图谱不可用，请检查连接及迁移状态"
             ) from exc
-        finally:
-            engine.dispose()
 
     return await run_in_threadpool(query_neo4j)
 
 
 @router.get("/overview")
-async def overview(session: SessionDep) -> Any:
-    return await _query(session, lambda sync, service: service.overview(sync))
+async def overview() -> Any:
+    return await _query(None, lambda sync, service: service.overview(sync), need_source_db=True)
 
 
 @router.get("/entities")
 async def entities(
-    session: SessionDep,
     q: str = "",
     entity_type: EntityType | None = None,
     content_item_id: uuid.UUID | None = None,
@@ -61,7 +65,7 @@ async def entities(
     offset: int = Query(default=0, ge=0),
 ) -> Any:
     return await _query(
-        session,
+        None,
         lambda sync, service: service.list_entities(
             sync,
             q=q,
@@ -75,7 +79,6 @@ async def entities(
 
 @router.get("/graph", response_model=GraphData)
 async def graph(
-    session: SessionDep,
     entity_id: uuid.UUID | None = None,
     content_item_id: uuid.UUID | None = None,
     q: str = "",
@@ -95,7 +98,7 @@ async def graph(
     if min_component_size is None:
         min_component_size = 0 if full else DEFAULT_MIN_COMPONENT_SIZE
     return await _query(
-        session,
+        None,
         lambda sync, service: service.get_graph(
             sync,
             entity_id=entity_id,
@@ -114,14 +117,13 @@ async def graph(
 @router.get("/relations/{relation_id}/evidence")
 async def evidence(
     relation_id: uuid.UUID,
-    session: SessionDep,
     content_item_id: uuid.UUID | None = None,
     assertion: Assertion | None = None,
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> Any:
     return await _query(
-        session,
+        None,
         lambda sync, service: service.relation_evidence(
             sync,
             relation_id,
@@ -134,8 +136,10 @@ async def evidence(
 
 
 @router.get("/videos/{content_id}/status")
-async def video_status(content_id: uuid.UUID, session: SessionDep) -> Any:
-    result = await _query(session, lambda sync, service: service.video_status(sync, content_id))
+async def video_status(content_id: uuid.UUID) -> Any:
+    result = await _query(
+        None, lambda sync, service: service.video_status(sync, content_id), need_source_db=True
+    )
     if result is None:
         raise HTTPException(status_code=404, detail="找不到视频")
     return result
@@ -148,4 +152,5 @@ async def retrieve(payload: GraphRetrieveRequest, session: SessionDep) -> Any:
     try:
         return await retrieve_graph_context(session, payload, get_settings())
     except Exception as exc:
+        logger.exception("Video graph retrieve failed")
         raise HTTPException(status_code=503, detail="图谱检索暂不可用") from exc

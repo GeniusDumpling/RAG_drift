@@ -439,13 +439,12 @@ def test_extract_uses_separate_review_and_cannot_trust_forged_candidate_receipt(
         extraction_version("video-graph-v1", "old-model")
 
 
-def test_transient_timeout_retries_with_lease_heartbeat_and_low_reasoning():
+def test_transient_timeout_retries_with_lease_heartbeat_and_default_reasoning():
     extractor = LLMVideoExtractor(
         Settings(
             _env_file=None,
             LLM_API_KEY="test",
             LLM_MODEL="deepseek-test",
-            VIDEO_GRAPH_REASONING_EFFORT="low",
         )
     )
     response = httpx.Response(
@@ -463,8 +462,7 @@ def test_transient_timeout_retries_with_lease_heartbeat_and_low_reasoning():
     ):
         assert extractor._request("system", {}, phase="review") == {}
     assert heartbeat.call_count == 2
-    assert post.call_args.kwargs["json"]["reasoning_effort"] == "low"
-    assert post.call_args.kwargs["json"]["thinking"] == {"type": "enabled"}
+    assert {"thinking", "reasoning_effort"}.isdisjoint(post.call_args.kwargs["json"])
 
 
 def test_authentication_errors_are_not_retried_or_exposed():

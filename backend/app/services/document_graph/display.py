@@ -1,14 +1,16 @@
-"""Document graph canvas display adapter over verified builds with multimodal evidence."""
+"""Document graph canvas display adapter over published builds with multimodal evidence."""
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+import json
+from collections import Counter, OrderedDict, defaultdict
+from threading import Lock
 
 from app.schemas.video_graph import GraphData, GraphEdge, GraphNode
 from app.services.video_graph.identity import stable_hash
 from app.services.video_graph.semantics import normalized_name
 
-from .queries import active_build, verify
+from .source import checked_path, read_json
 from .storage import fact_id
 
 
@@ -37,112 +39,144 @@ def _fact_node_type(predicate: str) -> str:
     }.get(predicate, "fact")
 
 
+# Only retain the display data, since source bundles can contain many manuals.
+_DISPLAY_CACHE_LIMIT = 256
+_display_cache = OrderedDict()
+_display_cache_lock = Lock()
+
+
+def _build_manual_display(store, sid, version):
+    state = store.status(sid)
+    build = state.get("b") if state and not state["s"].get("withdrawn") else None
+    if not build or build["status"] != "success":
+        raise ValueError("文档没有有效构建")
+    if (build["id"], build.get("publication_id")) != version:
+        raise ValueError("文档有效构建已变化")
+
+    bundle = read_json(checked_path(store.artifacts_root, f'{build["bundle_key"]}/source.json'))
+    output = json.loads(build["output_json"])
+    entities, facts = {}, {}
+    manual = next((m for m in bundle["manuals"] if m["id"] == sid), None)
+    if manual is None:
+        raise ValueError("来源包中缺少指定手册")
+    cases_by_id = {c["id"]: c for c in bundle["cases"] if c["source_id"] == sid}
+    build_id = build["id"]
+
+    for cid, result in output["cases"].items():
+        case_meta = cases_by_id.get(cid, {})
+        sec_path = case_meta.get("section_path") or ""
+        by_key = {e["key"]: e for e in result["entities"]}
+        for ent in result["entities"]:
+            entities.setdefault(
+                ent["id"],
+                dict(
+                    id=ent["id"],
+                    name=ent["canonical_name"],
+                    entity_type=ent["entity_type"],
+                ),
+            )
+        for fact in result["facts"]:
+            p = fact["proposal"]
+            fid = fact_id(build_id, cid, fact)
+            subj_id = by_key[p["subject"]]["id"]
+            obj_id = by_key[p["object"]]["id"] if p.get("object") else None
+            entry = facts.setdefault(
+                fid,
+                dict(
+                    id=fid,
+                    subject=subj_id,
+                    object=obj_id,
+                    proposal=p,
+                    evidence=[],
+                ),
+            )
+            for ev_idx, row in enumerate(fact["source"]):
+                images = [
+                    dict(
+                        region_id=r["id"],
+                        bbox=r["bbox"],
+                        asset_id=r["asset_id"],
+                        sha256=r["asset_sha256"],
+                        url=f"/document-graph/assets/{sid}/{r['asset_id']}",
+                    )
+                    for r in row["regions"]
+                ]
+                entry["evidence"].append(
+                    dict(
+                        id=stable_hash([build_id, fid, ev_idx]),
+                        fact_id=fid,
+                        source_id=sid,
+                        case_id=cid,
+                        section_path=sec_path
+                        or manual["pages"]
+                        .get(str(row["page"]), {})
+                        .get("section_path", ""),
+                        title=manual["title"],
+                        model=manual["model"],
+                        manual_version=manual["manual_version"],
+                        source_url=manual["source_url"],
+                        predicate=p["predicate"],
+                        attribute=p.get("attribute"),
+                        value=p.get("value"),
+                        assertion=p.get("assertion", "asserted"),
+                        qualifiers={
+                            k: str(v) for k, v in (p.get("qualifiers") or {}).items()
+                        },
+                        led_pattern=p.get("led_pattern"),
+                        operating_state=p.get("operating_state"),
+                        page=row["page"],
+                        quote=row["quote"],
+                        visual_label=row["visual_label"],
+                        images=images,
+                    )
+                )
+    return entities, facts
+
+
+def _manual_display(store, sid, version):
+    uri_setting = "unified_graph_neo4j_uri" if store.unified else "document_graph_neo4j_uri"
+    key = (getattr(store.settings, uri_setting), store.database, store.artifacts_root, sid, version)
+    with _display_cache_lock:
+        if key not in _display_cache:
+            _display_cache[key] = _build_manual_display(store, sid, version)
+            if len(_display_cache) > _DISPLAY_CACHE_LIMIT:
+                _display_cache.popitem(last=False)
+        _display_cache.move_to_end(key)
+        return _display_cache[key]
+
+
 class DocumentDisplay:
-    """Read-only canvas view over verified document graph manuals."""
+    """Read-only canvas view over published document graph manuals."""
 
     def __init__(self, store, *, source_id: str | None = None) -> None:
         self.store = store
         self.known = store.read(
             "MATCH (s:DGManual) OPTIONAL MATCH (d:DGBuild {id:s.desired_build_id}) "
-            "RETURN s.id AS id, s.withdrawn AS withdrawn, d.status AS status ORDER BY s.id"
+            "OPTIONAL MATCH (b:DGBuild {id:s.active_build_id}) "
+            "RETURN s.id AS id, s.withdrawn AS withdrawn, d.status AS status, "
+            "b.id AS active_build_id, b.publication_id AS publication_id ORDER BY s.id"
         )
         self.entities: dict[str, dict] = {}
         self.facts: dict[str, dict] = {}
         self.active_manuals = 0
         self.unavailable_manuals = 0
 
-        targets = [
-            row["id"]
-            for row in self.known
-            if not row.get("withdrawn") and (source_id is None or row["id"] == source_id)
-        ]
-        for sid in targets:
+        for row in self.known:
+            sid = row["id"]
+            if row.get("withdrawn") or (source_id is not None and sid != source_id):
+                continue
             try:
-                active = active_build(store, sid)
-                if not active:
-                    self.unavailable_manuals += 1
-                    continue
-                check = verify(store, sid)
-                build, bundle, output = active
-                if not check["verified"] or check.get("build_id") != build["id"]:
-                    raise ValueError("文档构建回读不一致")
+                build_id = row.get("active_build_id")
+                if not build_id:
+                    raise ValueError("文档没有有效构建")
+                entities, facts = _manual_display(store, sid, (build_id, row.get("publication_id")))
             except ValueError:
                 self.unavailable_manuals += 1
                 continue
-
             self.active_manuals += 1
-            manual = next(m for m in bundle["manuals"] if m["id"] == sid)
-            cases_by_id = {c["id"]: c for c in bundle["cases"] if c["source_id"] == sid}
-            build_id = build["id"]
-
-            for cid, result in output["cases"].items():
-                case_meta = cases_by_id.get(cid, {})
-                sec_path = case_meta.get("section_path") or ""
-                by_key = {e["key"]: e for e in result["entities"]}
-                for ent in result["entities"]:
-                    self.entities.setdefault(
-                        ent["id"],
-                        dict(
-                            id=ent["id"],
-                            name=ent["canonical_name"],
-                            entity_type=ent["entity_type"],
-                        ),
-                    )
-                for fact in result["facts"]:
-                    p = fact["proposal"]
-                    fid = fact_id(build_id, cid, fact)
-                    subj_id = by_key[p["subject"]]["id"]
-                    obj_id = by_key[p["object"]]["id"] if p.get("object") else None
-                    entry = self.facts.setdefault(
-                        fid,
-                        dict(
-                            id=fid,
-                            subject=subj_id,
-                            object=obj_id,
-                            proposal=p,
-                            evidence=[],
-                        ),
-                    )
-                    for ev_idx, row in enumerate(fact["source"]):
-                        images = [
-                            dict(
-                                region_id=r["id"],
-                                bbox=r["bbox"],
-                                asset_id=r["asset_id"],
-                                sha256=r["asset_sha256"],
-                                url=f"/document-graph/assets/{sid}/{r['asset_id']}",
-                            )
-                            for r in row["regions"]
-                        ]
-                        entry["evidence"].append(
-                            dict(
-                                id=stable_hash([build_id, fid, ev_idx]),
-                                fact_id=fid,
-                                source_id=sid,
-                                case_id=cid,
-                                section_path=sec_path
-                                or manual["pages"]
-                                .get(str(row["page"]), {})
-                                .get("section_path", ""),
-                                title=manual["title"],
-                                model=manual["model"],
-                                manual_version=manual["manual_version"],
-                                source_url=manual["source_url"],
-                                predicate=p["predicate"],
-                                attribute=p.get("attribute"),
-                                value=p.get("value"),
-                                assertion=p.get("assertion", "asserted"),
-                                qualifiers={
-                                    k: str(v) for k, v in (p.get("qualifiers") or {}).items()
-                                },
-                                led_pattern=p.get("led_pattern"),
-                                operating_state=p.get("operating_state"),
-                                page=row["page"],
-                                quote=row["quote"],
-                                visual_label=row["visual_label"],
-                                images=images,
-                            )
-                        )
+            for entity_id, entity in entities.items():
+                self.entities.setdefault(entity_id, entity)
+            self.facts.update(facts)
 
     def overview(self) -> dict:
         return dict(

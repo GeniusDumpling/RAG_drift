@@ -1,20 +1,31 @@
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { EvidenceObject } from '../api/types';
 import { safeExternalHref } from '../utils/links';
 
-export function EvidenceImages({ evidence, showCitations = true, citedIndices }: { evidence: EvidenceObject[]; showCitations?: boolean; citedIndices?: number[] }) {
+const ASSET_SHA_RE = /^[a-f0-9]{64}$/;
+
+export const EvidenceImages = memo(function EvidenceImages({ evidence, showCitations = true, citedIndices }: { evidence: EvidenceObject[]; showCitations?: boolean; citedIndices?: number[] }) {
   const [expanded, setExpanded] = useState(false);
-  const apiBase = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
-  const seen = new Set<string>();
-  const entries = evidence.flatMap((item, citation) => (item.images || []).flatMap((image) => {
-    if (citedIndices && !citedIndices.includes(citation + 1)) return [];
-    // Assets come from our read-only content-addressed API; reject arbitrary image URLs.
-    if (!/^[a-f0-9]{64}$/.test(image.asset_id)
-      || image.url !== `/ifixit-media/assets/${image.asset_id}` || seen.has(image.asset_id)) return [];
-    seen.add(image.asset_id);
-    return [{ image, citation: citation + 1 }];
-  }));
+  const entries = useMemo(() => {
+    const citedSet = citedIndices ? new Set(citedIndices) : null;
+    const seen = new Set<string>();
+    const out: Array<{ image: NonNullable<EvidenceObject['images']>[number]; citation: number }> = [];
+    for (let citation = 0; citation < evidence.length; citation++) {
+      const images = evidence[citation].images;
+      if (!images?.length) continue;
+      if (citedSet && !citedSet.has(citation + 1)) continue;
+      for (const image of images) {
+        // Assets come from our read-only content-addressed API; reject arbitrary image URLs.
+        if (!ASSET_SHA_RE.test(image.asset_id)
+          || image.url !== `/ifixit-media/assets/${image.asset_id}` || seen.has(image.asset_id)) continue;
+        seen.add(image.asset_id);
+        out.push({ image, citation: citation + 1 });
+      }
+    }
+    return out;
+  }, [evidence, citedIndices]);
   if (!entries.length) return null;
+  const apiBase = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
   return <div className="evidence-images" aria-label="证据配图">
     {(expanded ? entries : entries.slice(0, 4)).map(({ image, citation }) => (
       <figure key={image.asset_id}>
@@ -36,4 +47,4 @@ export function EvidenceImages({ evidence, showCitations = true, citedIndices }:
       {expanded ? '收起配图' : `查看全部 ${entries.length} 张配图`}
     </button> : null}
   </div>;
-}
+});

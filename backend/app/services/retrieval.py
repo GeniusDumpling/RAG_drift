@@ -44,6 +44,7 @@ class VectorSearchHit:
 class RetrievalResult:
     evidence: list[EvidenceObject]
     trace: dict[str, Any]
+    chunk_texts: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,33 @@ DEFAULT_VECTOR_SCORE_THRESHOLD = 0.20
 _KEYWORD_MINIMUM_MATCH_SCORE = 0.20
 
 
+_REAL_QDRANT_CLIENT = QdrantClient
+_QDRANT_POOL: dict[tuple[str, int | None], QdrantClient] = {}
+
+
+def get_shared_qdrant_client(url: str, *, timeout: int | None = None) -> QdrantClient:
+    if QdrantClient is not _REAL_QDRANT_CLIENT:
+        return QdrantClient(url=url) if timeout is None else QdrantClient(url=url, timeout=timeout)
+    key = (url, timeout)
+    client = _QDRANT_POOL.get(key)
+    if client is None:
+        client = (
+            QdrantClient(url=url) if timeout is None else QdrantClient(url=url, timeout=timeout)
+        )
+        _QDRANT_POOL[key] = client
+    return client
+
+
+def close_shared_qdrant_clients() -> None:
+    clients = list(_QDRANT_POOL.values())
+    _QDRANT_POOL.clear()
+    for client in clients:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
 class QdrantIndexer:
     """Index content chunks into Qdrant or an explicit in-memory dev/test backend.
 
@@ -99,9 +127,7 @@ class QdrantIndexer:
         )
         self._client: QdrantClient | None = None
         if self.backend_name == "qdrant":
-            self._client = (
-                QdrantClient(url=url) if timeout is None else QdrantClient(url=url, timeout=timeout)
-            )
+            self._client = get_shared_qdrant_client(url, timeout=timeout)
 
     def ensure_collection(self) -> None:
         if self.backend_name == "memory":
@@ -175,6 +201,58 @@ class QdrantIndexer:
             wait=True,
         )
         return point_id
+
+    def upsert_chunks(
+        self,
+        items: Sequence[tuple[UUID, str, dict[str, Any]]],
+    ) -> list[str]:
+        if not items:
+            return []
+        embed_batch = getattr(self.embedding, "embed_batch", None)
+        if callable(embed_batch):
+            vectors = embed_batch([embed_text for _, embed_text, _ in items])
+        else:
+            vectors = [self.embedding.embed(embed_text) for _, embed_text, _ in items]
+        if len(vectors) != len(items):
+            raise ValueError(
+                f"Embedding batch size mismatch: expected {len(items)}, got {len(vectors)}"
+            )
+        point_ids: list[str] = []
+        if self.backend_name == "memory":
+            collection = _MEMORY_COLLECTIONS.setdefault(
+                (self.url, self.collection),
+                _MemoryCollection(dimension=self.embedding.dimension),
+            )
+            for (chunk_id, _embed_text, payload), vector in zip(items, vectors, strict=True):
+                if collection.dimension != len(vector):
+                    raise ValueError(
+                        "Memory collection dimension mismatch: "
+                        f"expected {collection.dimension}, got {len(vector)}"
+                    )
+                point_id = str(chunk_id)
+                collection.points[point_id] = _MemoryPoint(
+                    vector=vector, payload={**payload, "chunk_id": point_id}
+                )
+                point_ids.append(point_id)
+            return point_ids
+
+        points: list[qdrant_models.PointStruct] = []
+        for (chunk_id, _embed_text, payload), vector in zip(items, vectors, strict=True):
+            point_id = str(chunk_id)
+            point_ids.append(point_id)
+            points.append(
+                qdrant_models.PointStruct(
+                    id=point_id,
+                    vector=vector,
+                    payload={**payload, "chunk_id": point_id},
+                )
+            )
+        self._require_client().upsert(
+            collection_name=self.collection,
+            points=points,
+            wait=True,
+        )
+        return point_ids
 
     def search_chunks(
         self,
@@ -366,6 +444,7 @@ async def retrieve_evidence(
         _merge_hits(vector_hits=vector_hits, keyword_hits=keyword_hits)
     )
     hydration_started = perf_counter()
+    chunk_texts: dict[str, str] = {}
     evidence = await _hydrate_and_rank_evidence(
         session,
         hits=merged_hits,
@@ -374,9 +453,8 @@ async def retrieve_evidence(
         snippet_terms=snippet_terms,
         query_text=raw_query,
         max_per_content=max_per_content,
+        chunk_texts_out=chunk_texts,
     )
-    if filters.item_type == "video_description":
-        evidence = _deduplicate_video_evidence(evidence, top_k)
     return RetrievalResult(
         evidence=evidence,
         trace={
@@ -394,34 +472,8 @@ async def retrieve_evidence(
                 _hit_trace_summary(hit) for hit in merged_hits[: max(top_k * 2, top_k)]
             ],
         },
+        chunk_texts=chunk_texts,
     )
-
-
-def _deduplicate_video_evidence(
-    evidence: list[EvidenceObject], top_k: int
-) -> list[EvidenceObject]:
-    """Deduplicate video evidence by content_item_id, keeping the best-scoring chunk.
-
-    For video_description results, multiple chunks from the same video can match.
-    This collapses them into a single evidence entry per video, preserving the
-    highest-scoring chunk's score and showing the full video_url and description.
-
-    Also filters out videos whose description indicates they are unrelated to
-    the intended analysis topic (e.g. VLM noted "视频内容与无人机无关"), so they
-    won't pollute retrieval results with high-scoring but irrelevant matches.
-    """
-    seen: set[UUID] = set()
-    deduped: list[EvidenceObject] = []
-    for item in evidence:
-        if item.content_item_id not in seen:
-            # Skip videos VLM explicitly flagged as unrelated
-            if item.description_text and item.description_text.startswith(
-                "视频内容与无人机无关"
-            ):
-                continue
-            seen.add(item.content_item_id)
-            deduped.append(item)
-    return deduped[:top_k]
 
 
 async def _keyword_search(
@@ -536,11 +588,16 @@ async def _keyword_search(
     )
     rows = (await session.execute(stmt)).all()
 
+    weights = term_weights(terms)
     scored_hits: list[tuple[_SearchHit, float, int, str]] = []
     for content_chunk, content_item, _sql_keyword_score in rows:
         score = _normalize_keyword_score(
             _keyword_score(
-                content_item, content_chunk, terms, entity_terms=entity_terms
+                content_item,
+                content_chunk,
+                terms,
+                entity_terms=entity_terms,
+                weights=weights,
             )
         )
         if score >= _KEYWORD_MINIMUM_MATCH_SCORE:
@@ -812,6 +869,7 @@ async def _hydrate_and_rank_evidence(
     snippet_terms: Sequence[str],
     max_per_content: int = 1,
     query_text: str = "",
+    chunk_texts_out: dict[str, str] | None = None,
 ) -> list[EvidenceObject]:
     if not hits:
         return []
@@ -849,9 +907,14 @@ async def _hydrate_and_rank_evidence(
     repair_metadata: dict[UUID, dict[str, Any]] = dict((await session.execute(
         select(ContentItem.id, ContentItem.metadata_json).where(ContentItem.id.in_(repair_ids))
     )).tuples().all()) if repair_ids else {}
-    wanted_devices = query_devices(query_text, [
-        m.get("ifixit", {}).get("category_raw", "") for m in repair_metadata.values()
-    ]) if query_text else set()
+    wanted_devices = (
+        query_devices(
+            query_text,
+            [m.get("ifixit", {}).get("category_raw", "") for m in repair_metadata.values()],
+        )
+        if query_text and repair_ids
+        else set()
+    )
     video_ids = {row[1].id for row in rows if row[1].item_type == "video_description"}
     descriptions: dict[UUID, str] = dict((await session.execute(
         select(ContentItem.id, ContentItem.cleaned_text).where(ContentItem.id.in_(video_ids))
@@ -904,8 +967,6 @@ async def _hydrate_and_rank_evidence(
                 thread_summary=thread_summary,
                 video_url=content_item.canonical_url if is_video else None,
                 description_text=descriptions.get(content_item.id) if is_video else None,
-                images=images_for_chunk(content_item, content_chunk,
-                                        metadata=repair_metadata.get(content_item.id, {})),
             )
         )
 
@@ -922,12 +983,27 @@ async def _hydrate_and_rank_evidence(
         max_per_content = 1
     selected: list[EvidenceObject] = []
     counts: dict[UUID, int] = {}
+    seen_chunks: set[UUID] = set()
     for allowance in range(1, max_per_content + 1):
         for item in evidence:
             if counts.get(item.content_item_id, 0) != allowance - 1:
                 continue
-            if any(previous.chunk_id == item.chunk_id for previous in selected):
+            if item.chunk_id in seen_chunks:
                 continue
+            seen_chunks.add(item.chunk_id)
+            row = row_by_chunk_id[item.chunk_id]
+            content_chunk = typing_cast(ContentChunk, row[0])
+            content_item = typing_cast(ContentItem, row[1])
+            if chunk_texts_out is not None:
+                chunk_texts_out[str(content_chunk.id)] = content_chunk.display_text
+            if content_item.item_type == "repair_guide":
+                images = images_for_chunk(
+                    content_item,
+                    content_chunk,
+                    metadata=repair_metadata.get(content_item.id, {}),
+                )
+                if images:
+                    item = item.model_copy(update={"images": images})
             selected.append(item)
             counts[item.content_item_id] = allowance
             if len(selected) >= top_k:
@@ -941,20 +1017,29 @@ def _keyword_score(
     terms: Sequence[str],
     *,
     entity_terms: Sequence[str] = (),
+    weights: Sequence[float] | None = None,
 ) -> float:
-    weights = term_weights(terms)
-    chunk_text = f"{content_chunk.display_text}\n{content_chunk.embed_text}"
+    term_weight_values = term_weights(terms) if weights is None else weights
+    chunk_text: str | None = None
     score = 0.0
-    for term, weight in zip(terms, weights, strict=True):
-        score += weight * max(
-            0.50 if matches_term(content_item.title, term) else 0.0,
-            0.30 if matches_term(content_item.summary_text, term) else 0.0,
-            0.20 if matches_term(chunk_text, term) else 0.0,
-            0.10 if any(matches_term(tag, term) for tag in content_item.tags) else 0.0,
-        )
+    for term, weight in zip(terms, term_weight_values, strict=True):
+        if matches_term(content_item.title, term):
+            term_score = 0.50
+        elif matches_term(content_item.summary_text, term):
+            term_score = 0.30
+        else:
+            if chunk_text is None:
+                chunk_text = f"{content_chunk.display_text}\n{content_chunk.embed_text}"
+            if matches_term(chunk_text, term):
+                term_score = 0.20
+            elif any(matches_term(tag, term) for tag in content_item.tags):
+                term_score = 0.10
+            else:
+                term_score = 0.0
+        score += weight * term_score
     if score == 0.0:
         return 0.0
-    score /= 0.5 * max(sum(weights), 1.0)
+    score /= 0.5 * max(sum(term_weight_values), 1.0)
     for term in entity_terms:
         if matches_term(content_item.title, term):
             score += 0.45
@@ -1014,11 +1099,20 @@ def _vector_filter_payload(filters: SearchFilters) -> dict[str, Any]:
     return payload
 
 
+_QDRANT_SCORE_THRESHOLD_CACHE: dict[Any, bool] = {}
+
+
 def _qdrant_search_supports_score_threshold(search_method: Any) -> bool:
+    key = getattr(search_method, "__func__", search_method)
+    cached = _QDRANT_SCORE_THRESHOLD_CACHE.get(key)
+    if cached is not None:
+        return cached
     try:
-        return "score_threshold" in inspect.signature(search_method).parameters
+        supported = "score_threshold" in inspect.signature(search_method).parameters
     except (TypeError, ValueError):
-        return False
+        supported = False
+    _QDRANT_SCORE_THRESHOLD_CACHE[key] = supported
+    return supported
 
 
 def _qdrant_filter(filters: dict[str, Any]) -> qdrant_models.Filter | None:

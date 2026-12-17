@@ -1,4 +1,6 @@
 import csv
+import re
+from hashlib import sha256
 from pathlib import Path
 
 from bs4 import BeautifulSoup, Tag
@@ -6,6 +8,7 @@ from bs4 import BeautifulSoup, Tag
 from app.schemas.drones import (
     DroneCatalog,
     DroneDetail,
+    DroneDocument,
     DroneParameter,
     DroneParameterGroup,
     DroneSummary,
@@ -14,6 +17,36 @@ from app.schemas.drones import (
 
 class DroneCatalogUnavailable(Exception):
     pass
+
+
+PDF_DIRECTORIES = {
+    "Autel": {
+        "autel-smart-controller-se": ("control-se",),
+        "autel-smart-controller-v3": ("control-v3", "remote-control-v3"),
+        "evo-ii-drones": ("evo-ii",),
+        "evo-lite-series-drones": ("evo-lite",),
+        "evo-nano-series-drones": ("evo-nano",),
+    },
+    "Hubsan": {"h501s": ("h501s-standard", "h501s-high-edition")},
+    "Parrot": {
+        "anafi-ukr-gov": ("anafi-ukr",),
+        "anafi-ukr-xlr": ("anafi-ukr",),
+        "anafi-usa-gov": ("anafi-usa",),
+        "anafi-usa-mil": ("anafi-usa",),
+    },
+    "Skydio": {
+        "skydio-2": ("skydio-2-series",),
+        "skydio-2-plus": ("skydio-2-series",),
+        "x2d-ato": ("x2d",),
+        "x2d-intl": ("x2d",),
+    },
+}
+
+AUTEL_V3_PDF_DIRECTORIES = {
+    "evo-ii-dual-v3": "evo-ii-dual-640t",
+    "evo-ii-pro-v3": "evo-ii-pro",
+    "evo-ii-rtk-v3": "evo-ii-rtk",
+}
 
 
 def _category(slug: str) -> str:
@@ -77,9 +110,35 @@ def parse_parameter_groups(html: str) -> list[DroneParameterGroup]:
 
 
 class DroneCatalogService:
-    def __init__(self, root: Path, *, manufacturer: str = "DJI"):
+    def __init__(
+        self, root: Path, *, manufacturer: str = "DJI", documents_root: Path | None = None
+    ):
         self.root = root.resolve()
+        self.documents_root = documents_root.resolve() if documents_root else self.root
         self.manufacturer = manufacturer
+
+    def _pdfs(self, slug: str) -> dict[str, Path]:
+        folders = PDF_DIRECTORIES.get(self.manufacturer, {}).get(slug, ())
+        v3_folder = AUTEL_V3_PDF_DIRECTORIES.get(slug) if self.manufacturer == "Autel" else None
+        if v3_folder:
+            folders = (*folders, v3_folder)
+        files: dict[str, Path] = {}
+        for folder in (slug, *folders):
+            directory = self.documents_root / folder
+            if directory.parent != self.documents_root or folder == ".." or directory.is_symlink():
+                continue
+            for path in directory.glob("*"):
+                if folder == v3_folder and "v3" not in path.stem.casefold():
+                    continue
+                if path.suffix.casefold() == ".pdf" and not path.is_symlink() and path.is_file():
+                    relative = path.relative_to(self.documents_root).as_posix()
+                    files[sha256(relative.encode()).hexdigest()] = path
+        return files
+
+    def pdf(self, slug: str, document_id: str) -> Path | None:
+        if not any(row.get("slug") == slug for row in self._rows()):
+            return None
+        return self._pdfs(slug).get(document_id)
 
     def _rows(self) -> list[dict[str, str]]:
         try:
@@ -126,7 +185,18 @@ class DroneCatalogService:
             groups = parse_parameter_groups(path.read_text(encoding="utf-8-sig"))
         except (KeyError, OSError, UnicodeError, ValueError) as exc:
             raise DroneCatalogUnavailable("该型号的技术参数文件暂不可用。") from exc
+        documents = [
+            DroneDocument(
+                id=document_id,
+                title=re.sub(r"(?:_[0-9a-f]{12})+$", "", path.stem)
+                .removeprefix("[图像_ 见原始网页] ").removesuffix(".pdf"),
+            )
+            for document_id, path in sorted(
+                self._pdfs(slug).items(), key=lambda item: item[1].name.casefold()
+            )
+        ]
         return DroneDetail(
             **summary.model_dump(exclude={"group_count", "parameter_count"}), groups=groups,
             group_count=len(groups), parameter_count=sum(len(g.parameters) for g in groups),
+            documents=documents,
         )

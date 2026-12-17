@@ -4,8 +4,6 @@ from typing import Any
 
 CHUNKER_VERSION = "2026-06-14-v3"
 
-_CONTEXTUAL_ARTICLE_TYPES = {"article", "doc_page", "release_note", "thread"}
-
 
 @dataclass(frozen=True)
 class BuiltChunk:
@@ -40,16 +38,6 @@ def build_chunks(
             cleaned_text=cleaned_text,
             tags=normalized_tags,
             thread_title=thread_title,
-            max_chars=max_chars,
-        )
-
-    if item_type in _CONTEXTUAL_ARTICLE_TYPES:
-        return _build_contextual_article_chunks(
-            item_type=item_type,
-            title=title,
-            cleaned_text=cleaned_text,
-            summary_text=summary_text,
-            tags=normalized_tags,
             max_chars=max_chars,
         )
 
@@ -240,16 +228,16 @@ def _lead_segment(text: str, max_chars: int) -> tuple[int, int, int, int, str]:
     if body_start == body_end:
         return 0, 0, 0, 0, ""
 
-    for paragraph_start, paragraph_end in _paragraph_body_spans(text):
-        lead_end = min(paragraph_start + max_chars, paragraph_end)
-        lead = text[paragraph_start:lead_end]
-        next_body_start = lead_end
-        if lead_end >= paragraph_end:
-            next_body_start = _skip_whitespace(text, paragraph_end)
-        return paragraph_start, lead_end, min(next_body_start, body_end), body_end, lead
-
-    lead_end = min(body_start + max_chars, body_end)
-    return body_start, lead_end, lead_end, body_end, text[body_start:lead_end]
+    sep = text.find("\n\n", body_start, body_end)
+    paragraph_end = body_end if sep == -1 else sep
+    while paragraph_end > body_start and text[paragraph_end - 1].isspace():
+        paragraph_end -= 1
+    lead_end = min(body_start + max_chars, paragraph_end)
+    lead = text[body_start:lead_end]
+    next_body_start = (
+        _skip_whitespace(text, paragraph_end) if lead_end >= paragraph_end else lead_end
+    )
+    return body_start, lead_end, min(next_body_start, body_end), body_end, lead
 
 
 def _trimmed_text_span(text: str) -> tuple[int, int]:
@@ -260,20 +248,6 @@ def _trimmed_text_span(text: str) -> tuple[int, int]:
     while end_char > start_char and text[end_char - 1].isspace():
         end_char -= 1
     return start_char, end_char
-
-
-def _paragraph_body_spans(text: str) -> list[tuple[int, int]]:
-    spans: list[tuple[int, int]] = []
-    offset = 0
-    for paragraph in text.split("\n\n"):
-        paragraph_start = offset
-        paragraph_end = paragraph_start + len(paragraph)
-        body_start = paragraph_start + (len(paragraph) - len(paragraph.lstrip()))
-        body_end = paragraph_start + len(paragraph.rstrip())
-        if body_start < body_end:
-            spans.append((body_start, body_end))
-        offset = paragraph_end + 2
-    return spans
 
 
 def _skip_whitespace(text: str, start_char: int) -> int:

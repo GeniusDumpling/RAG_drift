@@ -1,6 +1,8 @@
 """LLM entity extraction and independent review orchestration (v2 only)."""
 
+import atexit
 import json
+import threading
 import time
 from collections.abc import Callable
 from typing import Any, Protocol
@@ -13,6 +15,29 @@ from app.services.video_graph.identity import QUALITY_VERSION, extraction_versio
 from app.services.video_graph.material import VideoChunk, VideoMaterial
 from app.services.video_graph.semantics import semantic_instructions
 from app.services.video_graph.validation import validate_extraction
+
+_REAL_HTTPX_POST = httpx.post
+_HTTP_CLIENT_LOCK = threading.Lock()
+_SHARED_HTTP_CLIENT: httpx.Client | None = None
+
+
+def _http_client() -> httpx.Client:
+    global _SHARED_HTTP_CLIENT
+    with _HTTP_CLIENT_LOCK:
+        if _SHARED_HTTP_CLIENT is None or _SHARED_HTTP_CLIENT.is_closed:
+            _SHARED_HTTP_CLIENT = httpx.Client()
+        return _SHARED_HTTP_CLIENT
+
+
+def _close_http_client() -> None:
+    global _SHARED_HTTP_CLIENT
+    with _HTTP_CLIENT_LOCK:
+        if _SHARED_HTTP_CLIENT is not None and not _SHARED_HTTP_CLIENT.is_closed:
+            _SHARED_HTTP_CLIENT.close()
+        _SHARED_HTTP_CLIENT = None
+
+
+atexit.register(_close_http_client)
 
 PROMPT_VERSION = QUALITY_VERSION
 
@@ -30,12 +55,7 @@ class VideoExtractor(Protocol):
 class LLMVideoExtractor:
     def __init__(self, settings: Settings, *, version: str = PROMPT_VERSION) -> None:
         self.settings = settings
-        self.version = extraction_version(
-            version,
-            settings.llm_model,
-            settings.video_graph_reasoning_effort,
-            settings.video_graph_extraction_effort,
-        )
+        self.version = extraction_version(version, settings.llm_model)
         self.heartbeat: Callable[[], None] | None = None
         from app.services.video_graph.usage import TokenUsage
 
@@ -57,14 +77,6 @@ class LLMVideoExtractor:
             ],
         }
         body["max_tokens"] = 16384 if phase == "review" else 8192
-        if self.settings.llm_model.lower().startswith("deepseek"):
-            effort = (
-                self.settings.video_graph_reasoning_effort
-                if phase == "review"
-                else self.settings.video_graph_extraction_effort
-            )
-            body["thinking"] = {"type": "disabled" if effort == "none" else "enabled"}
-            body["reasoning_effort"] = effort
         return body
 
     def _request(
@@ -95,7 +107,8 @@ class LLMVideoExtractor:
                 self.heartbeat()
             try:
                 self.token_usage.attempt(stage)
-                response = httpx.post(
+                post_fn = _http_client().post if httpx.post is _REAL_HTTPX_POST else httpx.post
+                response = post_fn(
                     f"{self.settings.base_url.rstrip('/')}/chat/completions",
                     headers={"Authorization": f"Bearer {self.settings.llm_api_key}"},
                     json=body,

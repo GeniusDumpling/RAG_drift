@@ -23,19 +23,57 @@ def term_key(value):
     return "".join(unicodedata.normalize("NFKC", value).casefold().split())
 
 
+def _compile_terms():
+    compiled = []
+    canonical_lookup: dict[tuple[str, str], str] = {}
+    confirmed_product_keys: set[str] = set()
+    for term in TERMS:
+        is_confirmed_product = term["type"] == "product" and bool(
+            re.match(r"^(?:RC\b|RC-|Goggles\b)", term["name"])
+        )
+        suffix = r"(?![a-zA-Z0-9])"
+        if term["type"] == "product":
+            suffix += r"(?!\s*\d)"
+            suffix += r"(?!\s*(?:Pro|Lite|Classic|Cine|Enterprise|Zoom|SE)\b)"
+            suffix += r"(?!\s*(?:系列|series\b))"
+        for alias in (term["name"], *term["aliases"]):
+            pattern = r"\s*".join(re.escape(word) for word in alias.split())
+            compiled.append(
+                (re.compile(r"(?<![a-zA-Z0-9])" + pattern + suffix, re.I), term)
+            )
+            key = term_key(alias)
+            canonical_lookup.setdefault((term["type"], key), term["name"])
+            if is_confirmed_product:
+                confirmed_product_keys.add(key)
+    return tuple(compiled), canonical_lookup, frozenset(confirmed_product_keys)
+
+
+_COMPILED_TERMS, _CANONICAL_LOOKUP, _CONFIRMED_PRODUCT_KEYS = _compile_terms()
+_LEADING_ARTICLE_RE = re.compile(r"^(?:the|a|an|this|that)\s+", re.I)
+_CONTROLLER_SUFFIX_RE = re.compile(r"\s*(?:遥控器|遙控器|remote controller|controller)$", re.I)
+_FIRMWARE_KEYS = frozenset({"firmware", "固件", "韌體"})
+_WHOLE_DEVICE_KEYS = frozenset(
+    {
+        "remotecontroller",
+        "remotecontrol",
+        "motioncontroller",
+        "goggles",
+        "遥控器",
+        "遙控器",
+        "飞行眼镜",
+        "飛行眼鏡",
+        "护目镜",
+        "護目鏡",
+    }
+)
+
+
 def source_terms(text, *, limit=24):
     """Prefer complete names; do not match a model prefix inside another generation/variant."""
     matches = []
-    for term in TERMS:
-        for alias in [term["name"], *term["aliases"]]:
-            pattern = r"\s*".join(re.escape(word) for word in alias.split())
-            suffix = r"(?![a-zA-Z0-9])"
-            if term["type"] == "product":
-                suffix += r"(?!\s*\d)"
-                suffix += r"(?!\s*(?:Pro|Lite|Classic|Cine|Enterprise|Zoom|SE)\b)"
-                suffix += r"(?!\s*(?:系列|series\b))"
-            for match in re.finditer(r"(?<![a-zA-Z0-9])" + pattern + suffix, text, re.I):
-                matches.append((match.start(), match.end(), term, match.group()))
+    for regex, term in _COMPILED_TERMS:
+        for match in regex.finditer(text):
+            matches.append((match.start(), match.end(), term, match.group()))
     matches.sort(key=lambda row: (-(row[1] - row[0]), row[0], row[2]["name"]))
     selected, seen = [], set()
     for start, end, term, surface in matches:
@@ -85,42 +123,25 @@ def seed_term_mentions(candidate, text):
 
 def canonical_term(value, kind):
     """Exact spelling aliases only; do not manufacture a missing product brand."""
-    for term in TERMS:
-        if term["type"] != kind:
-            continue
-        if any(term_key(value) == term_key(alias) for alias in [term["name"], *term["aliases"]]):
-            if term["name"] == "firmware":
-                return value
-            if term["name"].startswith("DJI ") and not value.casefold().startswith("dji "):
-                return value
-            return term["name"]
-    return value
+    matched = _CANONICAL_LOOKUP.get((kind, term_key(value)))
+    if matched is None:
+        return value
+    if matched == "firmware":
+        return value
+    if matched.startswith("DJI ") and not value.casefold().startswith("dji "):
+        return value
+    return matched
 
 
 def confirmed_type(surface, proposed):
     """User-confirmed whole-device/firmware types; never a substring-based reclassification."""
-    value = re.sub(r"^(?:the|a|an|this|that)\s+", "", surface.strip(), flags=re.I)
-    if term_key(value) in {"firmware", "固件", "韌體"}:
+    value = _LEADING_ARTICLE_RE.sub("", surface.strip())
+    key = term_key(value)
+    if key in _FIRMWARE_KEYS:
         return "software"
-    if term_key(value) in {
-        "remotecontroller",
-        "remotecontrol",
-        "motioncontroller",
-        "goggles",
-        "遥控器",
-        "遙控器",
-        "飞行眼镜",
-        "飛行眼鏡",
-        "护目镜",
-        "護目鏡",
-    }:
+    if key in _WHOLE_DEVICE_KEYS:
         return "product"
-    name = re.sub(r"\s*(?:遥控器|遙控器|remote controller|controller)$", "", value, flags=re.I)
-    for term in TERMS:
-        if (
-            term["type"] == "product"
-            and re.match(r"^(?:RC\b|RC-|Goggles\b)", term["name"])
-            and any(term_key(name) == term_key(alias) for alias in [term["name"], *term["aliases"]])
-        ):
-            return "product"
+    name = _CONTROLLER_SUFFIX_RE.sub("", value)
+    if term_key(name) in _CONFIRMED_PRODUCT_KEYS:
+        return "product"
     return proposed

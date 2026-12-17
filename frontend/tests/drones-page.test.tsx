@@ -16,7 +16,7 @@ const inspire: DroneSummary = {
   status: 'partial', group_count: 1, parameter_count: 1,
   note: '仅包含 Inspire 1 Pro 官方旧版参数；RAW 版本参数未补齐。',
 };
-const mavicDetail: DroneDetail = { ...mavic, groups: [
+const mavicDetail: DroneDetail = { ...mavic, documents: [{ id: 'manual', title: '用户手册' }], groups: [
   { name: '飞行器', parameters: [{ name: '最长飞行时间', value: '51 分钟\n无风环境测得。' }] },
   { name: '电池', parameters: [{ name: '容量', value: '6654 毫安时' }] },
 ] };
@@ -29,7 +29,7 @@ const anafi: DroneSummary = {
   category: '行业应用', collected_at: '', official_version: '8.5.0.0', updated_at: '2026-10-01',
   source_url: 'https://www.parrot.com/ukr.pdf',
 };
-const anafiDetail: DroneDetail = { ...anafi, groups: [
+const anafiDetail: DroneDetail = { ...anafi, documents: [{ id: 'ukr-guide', title: 'ANAFI UKR User Guide' }], groups: [
   { name: '飞行器 / AIRCRAFT', parameters: [
     { name: '最长飞行时间 / Maximum flight time', value: '38 min at 6 m/s airspeed' },
     { name: '质量 / Mass', value: '≤1,033 g' },
@@ -40,6 +40,7 @@ const autelDetail: DroneDetail = {
   ...anafiDetail, slug: 'evo-max-4t-v2', name: 'EVO Max 4T V2', manufacturer: 'Autel',
   official_version: null, updated_at: null,
   source_url: 'https://www.autelrobotics.cn/productdetail/evo-max-4t/',
+  documents: [{ id: 'max-guide', title: 'EVO Max 用户手册' }],
   groups: [{ name: '无人机', parameters: [
     { name: '整机重量', value: '1665 克（含电池、云台和螺旋桨）' },
     { name: '最大起飞重量', value: '非欧盟地区：1999 克\n欧盟地区 C2：1890克' },
@@ -88,7 +89,7 @@ describe('DronesPage', () => {
     expect(screen.getByLabelText('搜索无人机型号')).toHaveValue('');
     expect(screen.getByLabelText('搜索技术参数')).toHaveValue('');
     expect(screen.getByText(value.replace(/\n/g, ' '))).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '查看官方来源 ↗' })).toHaveAttribute('href', detail.source_url);
+    expect(screen.getByRole('link', { name: /用户手册/ })).toHaveAttribute('href', `/drones/${detail.slug}/documents/manual?brand=${brand}`);
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes(`/drones/${detail.slug}?brand=${brand}`))).toBe(true);
     expect(screen.queryByText('6654 毫安时')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'DJI 大疆', exact: true }));
@@ -118,7 +119,7 @@ describe('DronesPage', () => {
     expect(screen.getByLabelText('搜索无人机型号')).toHaveValue('');
     expect(screen.getByLabelText('搜索技术参数')).toHaveValue('');
     expect(screen.getByText(/非欧盟地区：1999 克/)).toHaveTextContent('欧盟地区 C2：1890克');
-    expect(screen.getByRole('link', { name: '查看官方来源 ↗' })).toHaveAttribute('href', autelDetail.source_url);
+    expect(screen.getByRole('link', { name: /EVO Max 用户手册/ })).toHaveAttribute('href', '/drones/evo-max-4t-v2/documents/max-guide?brand=autel');
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/drones/evo-max-4t-v2?brand=autel'))).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Parrot', exact: true }));
     await screen.findByText('38 min at 6 m/s airspeed');
@@ -126,13 +127,19 @@ describe('DronesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'DJI 大疆', exact: true }));
     expect(await screen.findByText('6654 毫安时')).toBeInTheDocument();
   });
-  it('opens from the workspace and displays local model parameters and source', async () => {
+  it('opens from the workspace and displays local model parameters and PDF links', async () => {
     mockCatalog();
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: '无人机信息' }));
     expect(await screen.findByRole('heading', { name: 'DJI Mavic 4 Pro' })).toBeInTheDocument();
     expect(screen.getByText(/无风环境测得/)).toHaveTextContent('51 分钟');
-    expect(screen.getByRole('link', { name: '查看官方来源 ↗' })).toHaveAttribute('href', mavic.source_url);
+    const manual = screen.getByRole('link', { name: /用户手册/ });
+    expect(manual).toHaveAttribute('href', '/drones/mavic-4-pro/documents/manual?brand=dji');
+    expect(manual).toHaveAttribute('target', '_blank');
+    expect(screen.queryByRole('link', { name: /查看官方来源/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Inspire 1/ }));
+    expect(await screen.findByText('暂无本地 PDF 文档。')).toBeInTheDocument();
+    expect(manual).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '无人机信息' })).toHaveAttribute('aria-current', 'page');
   });
 
@@ -235,7 +242,7 @@ describe('DronesPage', () => {
     expect(screen.getByText('资料版本 8.5.0.0')).toBeInTheDocument();
     expect(screen.getByText('2026-10-01')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Parrot', exact: true })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('link', { name: '查看官方来源 ↗' })).toHaveAttribute('href', anafi.source_url);
+    expect(screen.getByRole('link', { name: /ANAFI UKR User Guide/ })).toHaveAttribute('href', '/drones/anafi-ukr/documents/ukr-guide?brand=parrot');
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/drones/anafi-ukr?brand=parrot'))).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'DJI 大疆', exact: true }));
     expect(await screen.findByText('6654 毫安时')).toBeInTheDocument();

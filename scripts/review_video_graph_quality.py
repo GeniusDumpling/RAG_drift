@@ -150,9 +150,7 @@ def main(argv=None):
     parser.add_argument("--criteria", type=Path, default=DEFAULT_CRITERIA)
     args = parser.parse_args(argv)
     settings = Settings()
-    version = extraction_version(PROMPT_VERSION, settings.llm_model,
-                                 settings.video_graph_reasoning_effort,
-                                 settings.video_graph_extraction_effort)
+    version = extraction_version(PROMPT_VERSION, settings.llm_model)
     evaluation = json.loads(args.evaluation.read_text())
     dataset = json.loads(args.dataset.read_text())
     criteria = json.loads(args.criteria.read_text())

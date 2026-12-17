@@ -49,17 +49,19 @@ def connected_display_graph(
                 degree[neighbor] -= 1
                 heapq.heappush(heap, (degree[neighbor], neighbor))
 
-    remaining = set(nodes)
+    visited: set[str] = set()
     components = []
-    while remaining:
-        seed = min(remaining)
-        remaining.remove(seed)
+    for seed in nodes:
+        if seed in visited:
+            continue
+        visited.add(seed)
         component, stack = {seed}, [seed]
         while stack:
-            for neighbor in neighbors[stack.pop()] & remaining:
-                remaining.remove(neighbor)
-                component.add(neighbor)
-                stack.append(neighbor)
+            for neighbor in neighbors[stack.pop()]:
+                if neighbor not in visited:
+                    visited.add(neighbor)
+                    component.add(neighbor)
+                    stack.append(neighbor)
         if len(component) >= min_component_size:
             components.append(component)
     # Select before applying budgets; a smaller dense graph must not replace the main one.

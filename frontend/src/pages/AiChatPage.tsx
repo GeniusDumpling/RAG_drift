@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 
 import { createChatSession, deleteChatSession, getChatSession, listChatSessions, streamAnswer } from '../api/client';
 import type { ChatSession, ChatSessionDetail, EvidenceObject, GenerationInfo } from '../api/types';
@@ -48,6 +48,57 @@ function answerLabel(message: ChatMessage): string {
   return '基于证据的回答';
 }
 
+const ChatMessageRow = memo(function ChatMessageRow({
+  message,
+  pendingStage,
+  onOpenContent,
+}: {
+  message: ChatMessage;
+  pendingStage: string;
+  onOpenContent?: (contentItemId: string) => void;
+}) {
+  const hasEvidenceImages = useMemo(
+    () => Boolean(message.role === 'assistant' && message.evidence?.some((e) => e.images?.length)),
+    [message.role, message.evidence],
+  );
+  const citedIndices = useMemo(
+    () => (hasEvidenceImages
+      ? [...message.text.matchAll(/\[(\d+)\]/g)].map((match) => Number(match[1]))
+      : undefined),
+    [hasEvidenceImages, message.text],
+  );
+  return (
+    <article className={`chat-message chat-message-${message.role}`}>
+      <div className="chat-avatar" aria-hidden="true">{message.role === 'user' ? '你' : 'AI'}</div>
+      <div className="chat-message-body">
+        <p className="chat-role">{message.role === 'user' ? '你的问题' : answerLabel(message)}</p>
+        <p className="chat-message-text">{message.text || (message.state === 'pending' ? pendingStage : '')}</p>
+        {hasEvidenceImages && message.evidence ? (
+          <EvidenceImages evidence={message.evidence} citedIndices={citedIndices} />
+        ) : null}
+        {message.generation?.status === 'fallback' ? (
+          <p className="chat-fallback">{message.generation.response_mode === 'conversation'
+            ? '模型暂不可用，已返回简短回复。'
+            : '本次未能生成模型答案，以下为检索到的原文摘录。'}</p>
+        ) : null}
+        {message.evidence?.length ? (
+          <details className="chat-evidence">
+            <summary>查看 {message.evidence.length} 条支持证据</summary>
+            <div className="chat-evidence-list">
+              {message.evidence.map((evidence, index) => (
+                <div key={`${message.id}-${evidence.chunk_id}`}>
+                  <p className="chat-citation">[{index + 1}]</p>
+                  <EvidenceCard evidence={evidence} onOpenContent={onOpenContent} />
+                </div>
+              ))}
+            </div>
+          </details>
+        ) : null}
+      </div>
+    </article>
+  );
+});
+
 type AiChatPageProps = {
   initialQuery?: string;
   onOpenContent?: (contentItemId: string) => void;
@@ -96,7 +147,12 @@ export function AiChatPage({ initialQuery = '', onOpenContent }: AiChatPageProps
     return () => { active = false; version.current++; controller.current?.abort(); };
   }, []);
 
-  useEffect(() => { bottom.current?.scrollIntoView?.({ block: 'nearest' }); }, [messages, stage]);
+  useEffect(() => {
+    const id = requestAnimationFrame(() => {
+      bottom.current?.scrollIntoView?.({ block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [messages, stage]);
 
   function patchMessage(id: string, update: (message: ChatMessage) => ChatMessage) {
     setMessages((current) => current.map((message) => message.id === id ? update(message) : message));
@@ -248,34 +304,12 @@ export function AiChatPage({ initialQuery = '', onOpenContent }: AiChatPageProps
       <div className="chat-transcript" aria-live="polite" aria-busy={loading || restoring}>
         {historyError ? <p className="chat-error" role="status">{historyError}</p> : null}
         {restoring ? <p role="status">正在加载历史对话…</p> : messages.length ? messages.map((message) => (
-          <article className={`chat-message chat-message-${message.role}`} key={message.id}>
-            <div className="chat-avatar" aria-hidden="true">{message.role === 'user' ? '你' : 'AI'}</div>
-            <div className="chat-message-body">
-              <p className="chat-role">{message.role === 'user' ? '你的问题' : answerLabel(message)}</p>
-              <p className="chat-message-text">{message.text || (message.state === 'pending' ? stage : '')}</p>
-              {message.role === 'assistant' && message.evidence?.length
-                ? <EvidenceImages evidence={message.evidence}
-                    citedIndices={[...message.text.matchAll(/\[(\d+)\]/g)].map((match) => Number(match[1]))} /> : null}
-              {message.generation?.status === 'fallback' ? (
-                <p className="chat-fallback">{message.generation.response_mode === 'conversation'
-                  ? '模型暂不可用，已返回简短回复。'
-                  : '本次未能生成模型答案，以下为检索到的原文摘录。'}</p>
-              ) : null}
-              {message.evidence?.length ? (
-                <details className="chat-evidence">
-                  <summary>查看 {message.evidence.length} 条支持证据</summary>
-                  <div className="chat-evidence-list">
-                    {message.evidence.map((evidence, index) => (
-                      <div key={`${message.id}-${evidence.chunk_id}`}>
-                        <p className="chat-citation">[{index + 1}]</p>
-                        <EvidenceCard evidence={evidence} onOpenContent={onOpenContent} />
-                      </div>
-                    ))}
-                  </div>
-                </details>
-              ) : null}
-            </div>
-          </article>
+          <ChatMessageRow
+            key={message.id}
+            message={message}
+            pendingStage={message.state === 'pending' ? stage : ''}
+            onOpenContent={onOpenContent}
+          />
         )) : (
           <div className="chat-empty-state">
             <div className="chat-empty-mark" aria-hidden="true">✦</div>

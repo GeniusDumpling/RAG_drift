@@ -1,5 +1,7 @@
 """Unified video/document graph retrieval with per-source evidence."""
 
+import logging
+
 from fastapi import APIRouter, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 
@@ -7,6 +9,7 @@ from app.core.config import get_settings
 from app.services.knowledge_graph import queries
 from app.services.knowledge_graph.storage import UnifiedGraphStore
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/knowledge-graph", tags=["knowledge-graph"])
 
 
@@ -15,7 +18,10 @@ async def _query(callback):
         try:
             with UnifiedGraphStore(get_settings()) as store:
                 return callback(store)
+        except HTTPException:
+            raise
         except Exception as exc:
+            logger.exception("Unified knowledge graph query failed")
             raise HTTPException(status_code=503, detail="统一图谱或来源证据暂不可用") from exc
 
     return await run_in_threadpool(run)

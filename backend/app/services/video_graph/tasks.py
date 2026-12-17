@@ -104,10 +104,14 @@ def process_next(
         if material is None:
             raise LeaseLostError("源视频已删除")
         if isinstance(extractor, LLMVideoExtractor):
-            extractor.heartbeat = lambda: store.checkpoint(build_id, content_id, token, output)
+            extractor.heartbeat = lambda: store.renew_lease(build_id, content_id, token)
             from app.services.video_graph.request_checkpoint import RequestCheckpoint
 
-            extractor.request_checkpoint = RequestCheckpoint(output, extractor, extractor.heartbeat)
+            extractor.request_checkpoint = RequestCheckpoint(
+                output,
+                extractor,
+                lambda: store.checkpoint(build_id, content_id, token, output),
+            )
         if "assessment" not in output:
             stage = "assessment"
             assessment = (

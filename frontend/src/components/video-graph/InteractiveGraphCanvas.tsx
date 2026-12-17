@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { Graph, GraphData, LayoutOptions, NodeData, EdgeData, IElementEvent } from '@antv/g6';
 import type { VideoGraphData, VideoGraphEdge, VideoGraphNode } from '../../api/types';
 import { classifyEdgeSemantics, DARK_ENTITY_COLORS, DEFAULT_GRAPH_APPEARANCE, ENTITY_LABELS, PREDICATE_LABELS, relationNodeSize } from './presentation';
@@ -53,9 +53,9 @@ function graphData(data: VideoGraphData, instance?: Graph, is3D = false): GraphD
   };
 }
 
-export function InteractiveGraphCanvas(props: GraphCanvasProps) {
+export const InteractiveGraphCanvas = memo(function InteractiveGraphCanvas(props: GraphCanvasProps) {
   return props.dimension === '3d' ? <G6GraphCanvas {...props} /> : <BrowserGraphCanvas {...props} />;
-}
+});
 
 function G6GraphCanvas(props: GraphCanvasProps) {
   const is3D = props.dimension === '3d';
@@ -78,13 +78,20 @@ function G6GraphCanvas(props: GraphCanvasProps) {
   const drawnForces = useRef(`${appearance.repulsion}:${appearance.linkDistance}`);
   const styleKey = (config: GraphAppearance) => [config.showLabels, config.showArrows, config.nodeScale, config.linkScale].join(':');
   const drawnAppearance = useRef(styleKey(appearance));
-  const selectedNode = props.graph.nodes.find((node) => node.id === selectedId);
+  const nodeById = useMemo(() => new Map(props.graph.nodes.map((node) => [node.id, node])), [props.graph.nodes]);
+  const edgeById = useMemo(() => new Map(props.graph.edges.map((edge) => [edge.id, edge])), [props.graph.edges]);
+  const nodeByIdRef = useRef(nodeById);
+  const edgeByIdRef = useRef(edgeById);
+  nodeByIdRef.current = nodeById;
+  edgeByIdRef.current = edgeById;
+  const selectedNode = nodeById.get(selectedId);
 
   function perform(action: (graph: Graph) => Promise<unknown>) {
     queue.current = queue.current.then(async () => {
       const graph = instance.current;
       if (graph && !graph.destroyed) await action(graph);
-    }).catch(() => {
+    }).catch((err) => {
+      console.warn('G6 canvas action failed:', err);
       if (instance.current && !instance.current.destroyed) {
         if (is3D && latest.current.onUnavailable) latest.current.onUnavailable('3D 图谱暂时不可用，已切换为 2D，可再次点击 3D 重试。');
         else { setBusy(false); setError('交互画布暂时不可用，请重新加载页面重试。'); }
@@ -192,7 +199,7 @@ function G6GraphCanvas(props: GraphCanvasProps) {
             { type: 'hover-activate', key: 'node-neighborhood-hover', degree: 1, direction: 'both',
               inactiveState: initial.nodes.length > 1000 ? undefined : 'inactive', animation: false,
               enable: (event: IElementEvent) => event.targetType === 'node',
-              onHover: (event: IElementEvent) => latest.current.onHover?.(latest.current.graph.nodes.find((node) => node.id === event.target.id) ?? null),
+              onHover: (event: IElementEvent) => latest.current.onHover?.(nodeByIdRef.current.get(event.target.id) ?? null),
               onHoverEnd: () => latest.current.onHover?.(null) },
             { type: 'hover-activate', key: 'edge-hover', degree: 0, state: 'hovered', animation: false,
               enable: (event: IElementEvent) => event.targetType === 'edge' }],
@@ -229,16 +236,16 @@ function G6GraphCanvas(props: GraphCanvasProps) {
             id: event.target.id, x: event.clientX, y: event.clientY, time: event.timeStamp,
           };
           setSelectedId(event.target.id);
-          latest.current.onSelect?.(latest.current.graph.nodes.find((node) => node.id === event.target.id) ?? null);
+          latest.current.onSelect?.(nodeByIdRef.current.get(event.target.id) ?? null);
           perform((current) => focusNode(current, event.target.id));
         });
         graph.on(CanvasEvent.CLICK, () => { setSelectedId(''); latest.current.onSelect?.(null); });
         graph.on(NodeEvent.DBLCLICK, (event: IElementEvent) => {
-          const node = latest.current.graph.nodes.find((item) => item.id === event.target.id);
+          const node = nodeByIdRef.current.get(event.target.id);
           if (node) void latest.current.onExpand(node);
         });
         graph.on(EdgeEvent.CLICK, (event: IElementEvent) => {
-          const edge = latest.current.graph.edges.find((item) => item.id === event.target.id);
+          const edge = edgeByIdRef.current.get(event.target.id);
           if (edge) latest.current.onEdge(edge);
         });
         if (!is3D) {
@@ -248,7 +255,7 @@ function G6GraphCanvas(props: GraphCanvasProps) {
           const doubleClick = (event: MouseEvent) => {
             if (!lastNodeClick || event.timeStamp - lastNodeClick.time > 500
               || Math.hypot(event.clientX - lastNodeClick.x, event.clientY - lastNodeClick.y) > 5) return;
-            const node = latest.current.graph.nodes.find((item) => item.id === lastNodeClick!.id);
+            const node = nodeByIdRef.current.get(lastNodeClick.id);
             if (!node) return;
             event.stopImmediatePropagation();
             setSelectedId(node.id); latest.current.onSelect?.(node);
@@ -267,17 +274,17 @@ function G6GraphCanvas(props: GraphCanvasProps) {
           disposeInput3D = extension3D.current.bindInput3D(graph, host.current!, {
             select: (id) => {
               setSelectedId(id ?? '');
-              latest.current.onSelect?.(latest.current.graph.nodes.find((node) => node.id === id) ?? null);
+              latest.current.onSelect?.(id ? (nodeByIdRef.current.get(id) ?? null) : null);
             },
             edge: (id) => {
-              const edge = latest.current.graph.edges.find((item) => item.id === id);
+              const edge = edgeByIdRef.current.get(id);
               if (edge) latest.current.onEdge(edge);
             },
             expand: (id) => {
-              const node = latest.current.graph.nodes.find((item) => item.id === id);
+              const node = nodeByIdRef.current.get(id);
               if (node) void latest.current.onExpand(node);
             },
-            hover: (id) => latest.current.onHover?.(latest.current.graph.nodes.find((node) => node.id === id) ?? null),
+            hover: (id) => latest.current.onHover?.(id ? (nodeByIdRef.current.get(id) ?? null) : null),
             selected: () => selectedIdRef.current,
             showLabels: () => !!latest.current.appearance?.showLabels,
             error: () => latest.current.onUnavailable?.('3D 图谱暂时不可用，已切换为 2D，可再次点击 3D 重试。'),
@@ -360,19 +367,20 @@ function G6GraphCanvas(props: GraphCanvasProps) {
       }
       if (Object.keys(states).length) await graph.setElementState(states, false);
     });
-  }, [ready, props.graph, props.selectedEdge, props.focusId, selectedId, busy, props.lensMatch]);
+  }, [ready, props.graph, props.selectedEdge, props.focusId, selectedId, props.lensMatch]);
 
   useEffect(() => {
     if (ready && drawnAppearance.current !== styleKey(appearance)) perform(async (graph) => {
       // G6 skips drawing unchanged data; refreshing the mapper applies the latest
       // display controls without running layout or moving dragged nodes.
       graph.setNode(graph.getOptions().node ?? {});
+      graph.setEdge(graph.getOptions().edge ?? {});
       await graph.draw();
       drawnAppearance.current = styleKey(appearance);
     });
   }, [ready, appearance.showLabels, appearance.showArrows, appearance.nodeScale, appearance.linkScale]);
 
-  const kinds = [...new Set(props.graph.nodes.map((node) => node.entity_type ?? node.kind))];
+  const kinds = useMemo(() => [...new Set(props.graph.nodes.map((node) => node.entity_type ?? node.kind))], [props.graph.nodes]);
   return <div className="interactive-graph-shell">
     <div className="interactive-graph-controls">
       <div className="graph-viewport-controls">

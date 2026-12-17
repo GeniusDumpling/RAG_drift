@@ -121,9 +121,7 @@ export function RunDetailPage({ selectedRunId: externallySelectedRunId = '' }: R
   }, [activeRunId]);
 
   const displayedRun = run?.id === activeRunId ? run : undefined;
-  const displayedEvents = events?.items.length && events.items.some((event) => event.crawl_run_id !== activeRunId)
-    ? undefined
-    : events;
+  const displayedEvents = events;
   const agentTraceEvents = useMemo(
     () => (displayedEvents?.items ?? []).filter((event) => Object.keys(event.agent_trace_json).length > 0),
     [displayedEvents],

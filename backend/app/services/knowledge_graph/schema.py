@@ -3,6 +3,7 @@
 import hashlib
 import json
 import unicodedata
+from functools import cached_property
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -69,9 +70,14 @@ class Fact(Record):
             raise ValueError("属性事实缺少属性名")
         return self
 
-    @property
+    @cached_property
     def id(self):
         return digest(self.model_dump(exclude={"evidence"}))
+
+    def model_copy(self, *args, **kwargs):
+        copied = super().model_copy(*args, **kwargs)
+        copied.__dict__.pop("id", None)
+        return copied
 
 
 class Publication(Record):
@@ -90,24 +96,30 @@ class Publication(Record):
 
     @model_validator(mode="after")
     def valid_graph(self):
-        ids = [e.id for e in self.entities]
-        if len(set(ids)) != len(ids):
+        ids = {e.id for e in self.entities}
+        if len(ids) != len(self.entities):
             raise ValueError("统一实体 ID 重复")
         for fact in self.facts:
             if fact.subject not in ids or (fact.object is not None and fact.object not in ids):
                 raise ValueError("事实端点不属于当前发布")
         return self
 
-    @property
+    @cached_property
     def source_id(self):
         return source_key(self.source_type, self.external_id)
 
-    @property
+    @cached_property
     def payload_hash(self):
         return digest(self.model_dump())
 
-    @property
+    @cached_property
     def build_id(self):
         # A partial native build may be reactivated with more evidence. Each
         # shared projection remains immutable and has its own revision ID.
         return digest([self.source_id, self.native_build_id, self.payload_hash])
+
+    def model_copy(self, *args, **kwargs):
+        copied = super().model_copy(*args, **kwargs)
+        for name in ("source_id", "payload_hash", "build_id"):
+            copied.__dict__.pop(name, None)
+        return copied

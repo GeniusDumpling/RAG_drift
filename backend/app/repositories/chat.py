@@ -26,7 +26,6 @@ class ChatRepository:
         item = ChatSession(title="新对话")
         self.session.add(item)
         await self.session.commit()
-        await self.session.refresh(item)
         return ChatSessionRead.model_validate(item)
 
     async def list_sessions(self, limit: int, offset: int) -> list[ChatSessionRead]:
@@ -120,7 +119,6 @@ class ChatRepository:
         )
         self.session.add(turn)
         await self.session.commit()
-        await self.session.refresh(turn)
         return turn
 
     async def history(self, session_id: UUID) -> list[dict[str, str]]:
@@ -160,19 +158,29 @@ class ChatRepository:
         status: str = "completed",
         partial_answer: str = "",
         reason: str | None = None,
+        serialized_evidence: list[dict] | None = None,
+        serialized_generation: dict | None = None,
+        commit: bool = True,
     ) -> None:
         turn.status = status
         if response is not None:
             turn.search_query_id = response.query.id
             turn.answer = response.answer
-            turn.supporting_evidence = [
-                e.model_dump(mode="json") for e in response.supporting_evidence
-            ]
-            turn.generation = response.generation.model_dump(mode="json")
+            turn.supporting_evidence = (
+                serialized_evidence
+                if serialized_evidence is not None
+                else [e.model_dump(mode="json") for e in response.supporting_evidence]
+            )
+            turn.generation = (
+                serialized_generation
+                if serialized_generation is not None
+                else response.generation.model_dump(mode="json")
+            )
         else:
             turn.answer = partial_answer
             turn.generation = {"status": status, "reason": reason}
         item = await self.session.get(ChatSession, turn.session_id)
         if item is not None:
             item.updated_at = utcnow()
-        await self.session.commit()
+        if commit:
+            await self.session.commit()

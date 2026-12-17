@@ -524,8 +524,6 @@ def invoke_pipeline_cli(sources, store, cid, manifest, report, endpoint):
         "BASE_URL": endpoint,
         "LLM_API_KEY": "local-exact-response-fixture",
         "LLM_MODEL": "deepseek-v4.1-flash-economy",
-        "VIDEO_GRAPH_EXTRACTION_EFFORT": "none",
-        "VIDEO_GRAPH_REASONING_EFFORT": "none",
         "NO_PROXY": "127.0.0.1,localhost",
         "no_proxy": "127.0.0.1,localhost",
         "NEO4J_URI": os.environ.get("NEO4J_TEST_URI", "bolt://127.0.0.1:1"),
@@ -581,7 +579,7 @@ def test_real_cli_http_extraction_publication_and_query(sources, backend_store, 
     assert payload["token_usage"] == {}
     from app.services.video_graph.identity import policy_id
 
-    assert payload["extractor_version"].endswith(f":{policy_id()}-none-none")
+    assert payload["extractor_version"].endswith(f":{policy_id()}-provider-default")
     result = payload["results"][str(cid)]
     assert result["construction"]["status"] == "already_current"
     assert result["verification"]["counts"] == dict(entities=2, relations=1, mentions=2, evidence=1)

@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.models.content import ContentChunk, ContentItem
 from app.schemas.search import EvidenceObject
@@ -66,16 +67,33 @@ async def prepare_answer_context(
         ).all()
     )
     by_id = {chunk.id: chunk for chunk in hits}
-    items = {
-        item.id: item
-        for item in await session.scalars(
-            select(ContentItem).where(ContentItem.id.in_([hit.content_item_id for hit in hits]))
-        )
-    }
+    repair_item_ids = list(
+        {item.content_item_id for item in selected if item.item_type == "repair_guide"}
+    )
+    items = (
+        {
+            item.id: item
+            for item in await session.scalars(
+                select(ContentItem)
+                .options(
+                    load_only(
+                        ContentItem.id,
+                        ContentItem.item_type,
+                        ContentItem.title,
+                        ContentItem.canonical_url,
+                        ContentItem.metadata_json,
+                    )
+                )
+                .where(ContentItem.id.in_(repair_item_ids))
+            )
+        }
+        if repair_item_ids
+        else {}
+    )
     ranges = [
         and_(
             ContentChunk.content_item_id == chunk.content_item_id,
-            ContentChunk.chunk_index.between(chunk.chunk_index - 1, chunk.chunk_index + 1),
+            ContentChunk.chunk_index.in_((chunk.chunk_index - 1, chunk.chunk_index + 1)),
         )
         for chunk in hits
     ]
@@ -95,6 +113,11 @@ async def prepare_answer_context(
         if ranges
         else []
     )
+    neighbors_by_item: dict[UUID, list[ContentChunk]] = {}
+    neighbor_by_id: dict[UUID, ContentChunk] = {}
+    for neighbor in neighbors:
+        neighbors_by_item.setdefault(neighbor.content_item_id, []).append(neighbor)
+        neighbor_by_id[neighbor.id] = neighbor
 
     blocks: list[str] = []
     used_evidence: list[EvidenceObject] = []
@@ -136,11 +159,8 @@ async def prepare_answer_context(
             if len(graph_text) + len(body) <= budget:
                 rendered_chunks[hit.id] = len(blocks) + 1
         used_ids = [hit.id]
-        for neighbor in neighbors:
-            if (
-                neighbor.content_item_id != hit.content_item_id
-                or abs(neighbor.chunk_index - hit.chunk_index) != 1
-            ):
+        for neighbor in neighbors_by_item.get(hit.content_item_id, ()):
+            if abs(neighbor.chunk_index - hit.chunk_index) != 1:
                 continue
             if hit.chunk_metadata_json.get("forum_item_layout") == "topic-v1" and (
                 neighbor.chunk_metadata_json.get("post_id")
@@ -165,16 +185,17 @@ async def prepare_answer_context(
         if not text:
             continue
         content_item = items.get(item.content_item_id)
-        images = []
-        for chunk_id in used_ids:
-            source_chunk = by_id.get(chunk_id) or next(
-                (n for n in neighbors if n.id == chunk_id), None
-            )
-            if source_chunk is not None and content_item is not None:
-                images.extend(images_for_chunk(content_item, source_chunk))
-        images = list({(i.asset_id, i.step_order): i for i in images}.values())
-        if images:
-            item = item.model_copy(update={"images": images})
+        if content_item is not None:
+            images = list(item.images)
+            extra_ids = used_ids[1:] if images else used_ids
+            for chunk_id in extra_ids:
+                source_chunk = by_id.get(chunk_id) or neighbor_by_id.get(chunk_id)
+                if source_chunk is not None:
+                    images.extend(images_for_chunk(content_item, source_chunk))
+            if extra_ids:
+                images = list({(i.asset_id, i.step_order): i for i in images}.values())
+                if images:
+                    item = item.model_copy(update={"images": images})
         block = header + text
         blocks.append(block)
         source_headers.setdefault(source_key, len(blocks))

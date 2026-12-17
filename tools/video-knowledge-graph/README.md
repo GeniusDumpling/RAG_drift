@@ -12,7 +12,7 @@
 - `NEO4J_URI`、`NEO4J_USER`、`NEO4J_PASSWORD`、`NEO4J_DATABASE`：图谱连接；宿主机通常用 `bolt://localhost:7687`，Compose 网络用 `bolt://neo4j:7687`。
 - `LLM_API_KEY`、`BASE_URL`、`LLM_MODEL`：抽取模型。没有密钥不生成模拟图谱；只读盘点与 pipeline dry-run 不需要模型密钥。
 - `VIDEO_GRAPH_REQUEST_TIMEOUT_SECONDS`：单次请求超时，默认120秒。
-- `VIDEO_GRAPH_EXTRACTION_EFFORT`、`VIDEO_GRAPH_REASONING_EFFORT`：抽取和审核推理档位，默认均 `none`。
+- 抽取与审核沿用模型服务默认思考模式。
 
 新任务只允许 `video-graph-v2` 及后续基础版本。完整版本包含模型、抽取规则指纹和推理档位。规则或来源上下文变化时旧审核凭据不能复用。历史 v1 结果继续查询、展示和引用，但不能用新 worker 领取、补写 v1 任务；需使用当前版本新建有界计划。
 

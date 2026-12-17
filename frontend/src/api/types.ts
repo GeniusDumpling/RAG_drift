@@ -31,7 +31,10 @@ export type DroneParameterGroup = {
   parameters: { name: string; value: string }[];
 };
 
-export type DroneDetail = DroneSummary & { groups: DroneParameterGroup[] };
+export type DroneDetail = DroneSummary & {
+  groups: DroneParameterGroup[];
+  documents?: { id: string; title: string }[];
+};
 
 export type Page<T> = {
   items: T[];

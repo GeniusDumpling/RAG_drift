@@ -447,7 +447,7 @@ def test_native_marker_coordinate_cannot_be_bound_to_other_picture(source):
         resolve_evidence(b, b["cases"][0], proposal().facts[0].evidence)
 
 
-async def test_deepseek_requests_disable_reasoning_and_use_plain_text(tmp_path, monkeypatch):
+async def test_deepseek_requests_use_default_reasoning_and_use_plain_text(tmp_path, monkeypatch):
     from tools.drone_documents.rate_limit import ModelPacer
 
     monkeypatch.setattr(ModelPacer, "acquire", AsyncMock())
@@ -456,7 +456,7 @@ async def test_deepseek_requests_disable_reasoning_and_use_plain_text(tmp_path, 
     client = VisionClient(cfg, tmp_path)
 
     async def stream(http, body, stage):
-        assert body["thinking"] == {"type": "disabled"} and body["reasoning_effort"] == "none"
+        assert {"thinking", "reasoning_effort"}.isdisjoint(body)
         assert isinstance(body["messages"][1]["content"], str)
         return dict(choices=[dict(finish_reason="stop", message=dict(content="{}"))], usage=None)
 

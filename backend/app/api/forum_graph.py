@@ -1,30 +1,37 @@
 """Read-only forum graph APIs, grounded in current business source rows."""
 
+import logging
+
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
 from app.services.forum_graph import queries
 from app.services.forum_graph.storage import ForumGraphStore
+from app.services.graph_storage import get_shared_sync_engine
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/forum-graph", tags=["forum-graph"])
 
 
-async def _query(callback):
+async def _query(callback, *, need_source_db: bool = True):
     def run():
         settings = get_settings()
         if not settings.forum_graph_enabled:
             raise HTTPException(status_code=503, detail="论坛图谱尚未启用")
-        engine = create_engine(settings.sync_database_url, pool_pre_ping=True)
         try:
-            with ForumGraphStore(settings) as store, Session(engine) as session:
-                return callback(store, session)
+            with ForumGraphStore(settings) as store:
+                if need_source_db:
+                    engine = get_shared_sync_engine(settings.sync_database_url)
+                    with Session(engine) as session:
+                        return callback(store, session)
+                return callback(store, None)
+        except HTTPException:
+            raise
         except Exception as exc:
+            logger.exception("Forum graph query failed")
             raise HTTPException(status_code=503, detail="论坛图谱或当前来源证据暂不可用") from exc
-        finally:
-            engine.dispose()
 
     return await run_in_threadpool(run)
 
@@ -44,7 +51,8 @@ async def retrieve(
             source_id=source_id,
             limit=limit,
             offset=offset,
-        )
+        ),
+        need_source_db=False,
     )
 
 
@@ -55,7 +63,10 @@ async def verify(source_id: str = Query(min_length=1, max_length=300)):
 
 @router.get("/status")
 async def status(source_id: str = Query(min_length=1, max_length=300)):
-    return await _query(lambda store, session: queries.status_summary(store, source_id))
+    return await _query(
+        lambda store, session: queries.status_summary(store, source_id),
+        need_source_db=False,
+    )
 
 
 async def _display(callback):

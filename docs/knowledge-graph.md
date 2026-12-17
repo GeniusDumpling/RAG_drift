@@ -64,7 +64,7 @@ flowchart LR
 | `NEO4J_URI`、`NEO4J_USER`、`NEO4J_PASSWORD`、`NEO4J_DATABASE` | 图谱连接；宿主机通常使用 `bolt://localhost:7687`，Compose 内使用 `bolt://neo4j:7687` |
 | `LLM_API_KEY`、`BASE_URL`、`LLM_MODEL` | 真实抽取模型配置；缺少密钥不生成模拟图谱 |
 | `VIDEO_GRAPH_REQUEST_TIMEOUT_SECONDS` | 单次请求超时，默认 120 秒 |
-| `VIDEO_GRAPH_EXTRACTION_EFFORT`、`VIDEO_GRAPH_REASONING_EFFORT` | 抽取与审核推理档位，默认 `none` |
+| 思考模式 | 抽取与审核均沿用模型服务默认设置 |
 
 新代码的部署前提、历史迁移及测试实例要求见 [Neo4j 指南](neo4j-migration.md)。
 构图命令不代替 PostgreSQL 的 Alembic 升级；`pipeline --dry-run` 不执行数据库初始化。

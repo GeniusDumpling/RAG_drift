@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
 import httpx
 
@@ -10,6 +12,25 @@ from app.services.knowledge_graph.schema import digest
 from app.services.video_graph.usage import TokenUsage
 
 from .source import save_json
+
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+_LOOP_ASYNC_CLIENTS: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
+    WeakKeyDictionary()
+)
+
+
+@asynccontextmanager
+async def _pooled_async_client(timeout: float):
+    if httpx.AsyncClient is not _REAL_ASYNC_CLIENT:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            yield client
+        return
+    loop = asyncio.get_running_loop()
+    client = _LOOP_ASYNC_CLIENTS.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient()
+        _LOOP_ASYNC_CLIENTS[loop] = client
+    yield client
 
 
 class ForumClient:
@@ -31,15 +52,13 @@ class ForumClient:
         body = dict(
             model=model,
             temperature=0,
-            max_tokens=8192,
+            max_tokens=32768 if stage.startswith("alignment") else 8192,
             response_format={"type": "json_object"},
             messages=[
                 dict(role="system", content=system),
                 dict(role="user", content=json.dumps(payload, ensure_ascii=False)),
             ],
         )
-        if model.lower().startswith("deepseek"):
-            body.update(thinking={"type": "disabled"}, reasoning_effort="none")
         key = digest([self.settings.base_url.rstrip("/"), self.settings.llm_api_key, body])
         checkpoints = self.output.setdefault("requests", {})
         cached = checkpoints.get(key)
@@ -69,7 +88,10 @@ class ForumClient:
             raise ValueError("缺少精确请求缓存，禁止离线模式调用模型")
         if not self.settings.llm_api_key:
             raise ValueError("论坛图谱需要配置 LLM_API_KEY")
-        async with httpx.AsyncClient(timeout=self.settings.forum_graph_timeout_seconds) as client:
+        timeout = (
+            300 if stage.startswith("alignment") else self.settings.forum_graph_timeout_seconds
+        )
+        async with _pooled_async_client(timeout) as client:
             for attempt in range(2):
                 self.heartbeat()
                 self.usage.attempt(stage)
@@ -78,6 +100,7 @@ class ForumClient:
                         self.settings.base_url.rstrip("/") + "/chat/completions",
                         headers={"Authorization": "Bearer " + self.settings.llm_api_key},
                         json=body,
+                        timeout=timeout,
                     )
                 )
                 recorded_usage = False

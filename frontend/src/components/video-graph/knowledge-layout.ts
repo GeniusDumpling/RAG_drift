@@ -58,7 +58,8 @@ export function planKnowledgeLayout(
         const colNodes = buckets.get(layerIdx)!;
         colNodes.sort((a, b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0) || a.id.localeCompare(b.id));
         const count = colNodes.length;
-        const maxRadius = Math.max(22, ...colNodes.map(n => n.radius));
+        let maxRadius = 22;
+        for (const n of colNodes) if (n.radius > maxRadius) maxRadius = n.radius;
         const subCols = count <= 6 ? 1 : count <= 16 ? 2 : count <= 36 ? 3 : count <= 64 ? 4 : Math.min(6, Math.ceil(Math.sqrt(count / 3)));
         const rows = Math.ceil(count / subCols);
         const subColGap = Math.max(140, maxRadius * 2 + 52);
@@ -130,7 +131,8 @@ export function planKnowledgeLayout(
         outerNodes = sortedFocal.slice(hubCount);
       }
 
-      const innerMaxR = Math.max(22, ...innerNodes.map(n => n.radius));
+      let innerMaxR = 22;
+      for (const n of innerNodes) if (n.radius > innerMaxR) innerMaxR = n.radius;
       const innerRadius = innerNodes.length <= 1
         ? 0
         : Math.max(140, Math.ceil((innerNodes.length * (innerMaxR * 2 + 56)) / (2 * Math.PI)));
@@ -143,25 +145,30 @@ export function planKnowledgeLayout(
         layerTargets.set(node.id, { x, y });
       });
 
-      const outerMaxR = Math.max(22, ...outerNodes.map(n => n.radius));
+      let outerMaxR = 22;
+      for (const n of outerNodes) if (n.radius > outerMaxR) outerMaxR = n.radius;
       const innerSet = new Set(innerNodes.map(n => n.id));
+      // Accumulate inner-neighbor angle vectors in a single O(E) pass instead of O(N_outer * E).
+      const outerSums = new Map<string, { sin: number; cos: number; hits: number }>();
+      for (const edge of edges) {
+        const sIn = innerSet.has(edge.source);
+        const tIn = innerSet.has(edge.target);
+        if (sIn === tIn) continue;
+        const innerId = sIn ? edge.source : edge.target;
+        const outerId = sIn ? edge.target : edge.source;
+        const a = innerAngles.get(innerId)!;
+        const acc = outerSums.get(outerId) ?? { sin: 0, cos: 0, hits: 0 };
+        acc.sin += Math.sin(a);
+        acc.cos += Math.cos(a);
+        acc.hits++;
+        outerSums.set(outerId, acc);
+      }
       const outerWithAngle = outerNodes.map((node, idx) => {
-        let sumSin = 0;
-        let sumCos = 0;
-        let hits = 0;
-        for (const edge of edges) {
-          const other = edge.source === node.id ? edge.target : edge.target === node.id ? edge.source : '';
-          if (other && innerSet.has(other)) {
-            const a = innerAngles.get(other)!;
-            sumSin += Math.sin(a);
-            sumCos += Math.cos(a);
-            hits++;
-          }
-        }
+        const acc = outerSums.get(node.id);
         const categoryBias = schema.geometry === 'force-radial'
           ? (entityLayerIndex(node.item.entity_type, node.item.kind) / 4) * Math.PI * 2
           : (idx / Math.max(1, outerNodes.length)) * Math.PI * 2;
-        const preferred = hits > 0 ? Math.atan2(sumSin, sumCos) : categoryBias;
+        const preferred = acc && acc.hits > 0 ? Math.atan2(acc.sin, acc.cos) : categoryBias;
         return { node, preferred };
       });
       outerWithAngle.sort((a, b) => a.preferred - b.preferred || a.node.id.localeCompare(b.node.id));
@@ -249,10 +256,22 @@ export function fitLayoutToPanorama(
     const target = plan.targets.get(node.id);
     return target ? [{ ...target, radius: node.radius + 30 }] : [];
   });
-  const left = Math.min(...points.map(n => n.x - n.radius), ...plan.bands.map(b => b.x - b.width / 2));
-  const right = Math.max(...points.map(n => n.x + n.radius), ...plan.bands.map(b => b.x + b.width / 2));
-  const top = Math.min(...points.map(n => n.y - n.radius), ...plan.bands.map(b => b.top));
-  const bottom = Math.max(...points.map(n => n.y + n.radius), ...plan.bands.map(b => b.bottom));
+  let left = Number.POSITIVE_INFINITY;
+  let right = Number.NEGATIVE_INFINITY;
+  let top = Number.POSITIVE_INFINITY;
+  let bottom = Number.NEGATIVE_INFINITY;
+  for (const n of points) {
+    if (n.x - n.radius < left) left = n.x - n.radius;
+    if (n.x + n.radius > right) right = n.x + n.radius;
+    if (n.y - n.radius < top) top = n.y - n.radius;
+    if (n.y + n.radius > bottom) bottom = n.y + n.radius;
+  }
+  for (const b of plan.bands) {
+    if (b.x - b.width / 2 < left) left = b.x - b.width / 2;
+    if (b.x + b.width / 2 > right) right = b.x + b.width / 2;
+    if (b.top < top) top = b.top;
+    if (b.bottom > bottom) bottom = b.bottom;
+  }
   let sx = width * 0.82 / Math.max(1, right - left), sy = height * 0.78 / Math.max(1, bottom - top);
   if (plan.radial) {
     // Circles stay circular and centered on the graph's origin.
@@ -269,11 +288,16 @@ export function fitLayoutToPanorama(
     for (const [id, radius] of plan.ringBounds) plan.ringBounds.set(id, radius * sx);
     plan.radial.innerRadius *= sx; plan.radial.outerRadius *= sx;
   } else if (points.length) {
-    for (const node of plan.focalNodes) plan.targets.set(node.id, point(plan.targets.get(node.id)!));
+    const bandMaxRadius = new Map<ColumnBand, number>();
+    for (const node of plan.focalNodes) {
+      plan.targets.set(node.id, point(plan.targets.get(node.id)!));
+      const band = nodeBands.get(node.id);
+      if (band) bandMaxRadius.set(band, Math.max(bandMaxRadius.get(band) ?? 0, node.radius));
+    }
     for (const band of plan.bands) {
       const a = point({ x: band.x - band.width / 2, y: band.top });
       const b = point({ x: band.x + band.width / 2, y: band.bottom });
-      const maxRadius = Math.max(0, ...plan.focalNodes.filter(n => nodeBands.get(n.id) === band).map(n => n.radius));
+      const maxRadius = bandMaxRadius.get(band) ?? 0;
       band.x = (a.x + b.x) / 2; band.width = Math.max(b.x - a.x, maxRadius * 2 + 24);
       band.top = a.y; band.bottom = Math.max(b.y, a.y + maxRadius * 2 + 24);
     }

@@ -97,7 +97,12 @@
   box-shadow: var(--shadow-sm);
 }
 .drone-detail-header h2 { margin: 14px 0 8px; overflow-wrap: anywhere; font-size: clamp(1.35rem, 2.5vw, 1.9rem); font-weight: 600; letter-spacing: -0.01em; }
-.drone-source { display: inline-block; margin-top: 8px; font-size: 0.75rem; }
+.drone-documents { padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.drone-documents h3 { margin: 0 0 8px; font-size: 0.875rem; }
+.drone-documents ul { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; margin: 0; padding: 0; }
+.drone-documents a, .drone-documents p { font-size: 0.8125rem; overflow-wrap: anywhere; }
+.drone-documents p, .drone-documents a span { color: var(--text-secondary); }
+.drone-documents p { margin: 0; }
 .drone-note {
   margin: 16px 0;
   padding: 14px 16px;

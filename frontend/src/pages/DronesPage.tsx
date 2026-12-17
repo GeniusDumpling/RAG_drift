@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 
-import { getDrone, listDrones } from '../api/client';
+import { droneDocumentUrl, getDrone, listDrones } from '../api/client';
 import type { DroneBrand, DroneCatalog, DroneDetail } from '../api/types';
 import { formatErrorMessage } from '../utils/errors';
-import { safeExternalHref } from '../utils/links';
 import './DronesPage.css';
 
 const BRANDS: { id: DroneBrand; name: string }[] = [
@@ -105,7 +104,6 @@ export function DronesPage() {
       `${group.name}\n${parameter.name}\n${parameter.value}`.toLocaleLowerCase().includes(parameterKeyword)
     )),
   })).filter((group) => group.parameters.length > 0 && (groupIndex === '' || String(group.index) === groupIndex));
-  const sourceHref = safeExternalHref(activeDetail?.source_url);
 
   return (
     <section className="drones-page" aria-label="无人机信息">
@@ -174,8 +172,19 @@ export function DronesPage() {
                       {activeDetail.collected_at ? <span title={activeDetail.collected_at}>采集于 <time dateTime={activeDetail.collected_at}>{activeDetail.collected_at.slice(0, 10)}</time></span> : null}
                     </div>
                   ) : null}
-                  {sourceHref ? <a className="drone-source" href={sourceHref} target="_blank" rel="noreferrer">查看官方来源 ↗</a> : null}
                 </header>
+                <section className="drone-documents" aria-label="相关文档">
+                  <h3>相关文档</h3>
+                  {activeDetail.documents?.length ? (
+                    <ul>{activeDetail.documents.map(document => (
+                      <li key={document.id}>
+                        <a href={droneDocumentUrl(activeDetail.slug, document.id, brand)} target="_blank" rel="noreferrer">
+                          {document.title} <span>PDF ↗</span>
+                        </a>
+                      </li>
+                    ))}</ul>
+                  ) : <p>暂无本地 PDF 文档。</p>}
+                </section>
                 {brand !== 'parrot' && activeDetail.note ? <p className="drone-note" role="note">{activeDetail.note}</p> : null}
                 <div className="drone-parameter-controls">
                   <div><label htmlFor="drone-parameter-search">搜索技术参数</label><input id="drone-parameter-search" type="search" placeholder="搜索参数名称或内容，如重量、电池" value={parameterQuery} onChange={(event) => setParameterQuery(event.target.value)} /></div>

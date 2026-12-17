@@ -18,47 +18,56 @@ def script_form(value: str) -> str:
     return _SCRIPT_CONVERTER.convert(value)
 
 
+_PUNCTUATION_TABLE = str.maketrans(
+    {"‐": "-", "‑": "-", "–": "-", "—": "-", "−": "-", "‘": "'", "’": "'", "“": '"', "”": '"'}
+)
+_CJK_RE = re.compile(r"[\u3400-\u9fff]")
+
+
+@lru_cache(maxsize=256)
+def _normalize_span_text(value: str) -> tuple[str, tuple[int, ...]]:
+    value = value.translate(_PUNCTUATION_TABLE)
+    chars: list[str] = []
+    positions: list[int] = []
+    index = 0
+    length = len(value)
+    while index < length:
+        if value[index].isspace():
+            end = index + 1
+            while end < length and value[end].isspace():
+                end += 1
+            before = chars[-1] if chars else ""
+            after = value[end] if end < length else ""
+            # CJK has no word-space requirement; keep Latin word boundaries.
+            if (
+                before
+                and after
+                and not (("\u3400" <= before <= "\u9fff") or ("\u3400" <= after <= "\u9fff"))
+            ):
+                chars.append(" ")
+                positions.append(index)
+            index = end
+            continue
+        chars.append(value[index])
+        positions.append(index)
+        index += 1
+    return "".join(chars), tuple(positions)
+
+
 def source_span(text: str, quote: str, *, ignore_case: bool = False) -> str | None:
     """Restore source characters after typography or unique Chinese script matching."""
     if not quote.strip():
         return None
-    punctuation = str.maketrans(
-        {"‐": "-", "‑": "-", "–": "-", "—": "-", "−": "-", "‘": "'", "’": "'", "“": '"', "”": '"'}
-    )
-
-    def normalize(value):
-        value = value.translate(punctuation)
-        chars, positions = [], []
-        index = 0
-        while index < len(value):
-            if value[index].isspace():
-                end = index + 1
-                while end < len(value) and value[end].isspace():
-                    end += 1
-                before = chars[-1] if chars else ""
-                after = value[end] if end < len(value) else ""
-                # CJK has no word-space requirement; keep Latin word boundaries.
-                if before and after and not any("\u3400" <= c <= "\u9fff" for c in (before, after)):
-                    chars.append(" ")
-                    positions.append(index)
-                index = end
-                continue
-            chars.append(value[index])
-            positions.append(index)
-            index += 1
-        return "".join(chars), positions
-
-    normalized, positions = normalize(text)
-    needle, _ = normalize(quote)
+    normalized, positions = _normalize_span_text(text)
+    needle, _ = _normalize_span_text(quote)
     pattern = re.escape(needle)
-    matches = list(re.finditer(pattern, normalized, re.I if ignore_case else 0))
-    if not matches and re.search(r"[\u3400-\u9fff]", needle):
+    flags = re.I if ignore_case else 0
+    matches = list(re.finditer(pattern, normalized, flags))
+    if not matches and _CJK_RE.search(needle):
         simplified, simple_needle = script_form(normalized), script_form(needle)
         # Length-changing conversions cannot reuse the original position map.
         if len(simplified) == len(normalized) and len(simple_needle) == len(needle):
-            matches = list(
-                re.finditer(re.escape(simple_needle), simplified, re.I if ignore_case else 0)
-            )
+            matches = list(re.finditer(re.escape(simple_needle), simplified, flags))
             if len(matches) != 1:
                 return None
     if not matches:

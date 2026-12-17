@@ -1,10 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import {
   cancelLiteratureRun,
   createLiteratureRun,
   getLiteratureArtifactUrl,
-  getLiteratureRun,
   getLiteratureRunEvents,
   getLiteratureRunResults,
 } from '../api/client';
@@ -38,39 +37,61 @@ export function LiteratureResearchPanel({ initialQuery = '' }: LiteratureResearc
 
   useEffect(() => setQuery(initialQuery), [initialQuery]);
 
+  const runStatusRef = useRef(run?.status);
+  runStatusRef.current = run?.status;
+
   useEffect(() => {
-    if (!run || TERMINAL_STATUSES.has(run.status)) {
+    const runId = run?.id;
+    if (!runId || (runStatusRef.current && TERMINAL_STATUSES.has(runStatusRef.current))) {
       return;
     }
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = (delayMs: number) => {
+      if (!active) return;
+      timer = setTimeout(() => void poll(), delayMs);
+    };
     const poll = async () => {
+      if (!active) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        schedule(2500);
+        return;
+      }
       try {
-        const [updated, eventPage, updatedResults] = await Promise.all([
-          getLiteratureRun(run.id),
-          getLiteratureRunEvents(run.id),
-          getLiteratureRunResults(run.id),
+        // LiteratureRunResults already contains the latest run object; skip redundant getLiteratureRun().
+        const [eventPage, updatedResults] = await Promise.all([
+          getLiteratureRunEvents(runId),
+          getLiteratureRunResults(runId),
         ]);
         if (!active) return;
+        const updated = updatedResults.run;
         setRun(updated);
         setEvents(eventPage.items);
         setResults(updatedResults);
         setError('');
         if (!TERMINAL_STATUSES.has(updated.status)) {
-          timer = setTimeout(() => void poll(), 1000);
+          schedule(updated.status === 'waiting_for_login' ? 3000 : 2000);
         }
       } catch (caught) {
         if (!active) return;
         setError(formatErrorMessage('刷新文献任务失败', caught));
-        timer = setTimeout(() => void poll(), 3000);
+        schedule(3000);
       }
     };
-    timer = setTimeout(() => void poll(), 500);
+    const onVisibility = () => {
+      if (!document.hidden && active && runStatusRef.current && !TERMINAL_STATUSES.has(runStatusRef.current)) {
+        if (timer) clearTimeout(timer);
+        void poll();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    schedule(500);
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
       if (timer) clearTimeout(timer);
     };
-  }, [run?.id, run?.status]);
+  }, [run?.id]);
 
   async function startRun() {
     const trimmed = query.trim();
@@ -126,11 +147,11 @@ export function LiteratureResearchPanel({ initialQuery = '' }: LiteratureResearc
     setSubmitting(true);
     setError('');
     try {
-      const [loaded, eventPage, loadedResults] = await Promise.all([
-        getLiteratureRun(id),
+      const [eventPage, loadedResults] = await Promise.all([
         getLiteratureRunEvents(id),
         getLiteratureRunResults(id),
       ]);
+      const loaded = loadedResults.run;
       setRun(loaded);
       setEvents(eventPage.items);
       setResults(loadedResults);

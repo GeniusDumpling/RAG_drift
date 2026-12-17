@@ -144,7 +144,7 @@ async def test_readback_rejects_actual_graph_mutations(store, source, mutation):
     write(store, mutation)
     assert not queries.verify(store, sid)["verified"]
     with pytest.raises(ValueError):
-        queries.retrieve(store, "", source_id=sid)
+        queries.retrieve(store, "", source_id=sid, verify_readback=True)
 
 
 async def test_withdrawal_hides_facts_and_assets_and_restore(store, source):
@@ -162,7 +162,7 @@ async def test_corrupt_disk_blocks_publish_and_retrieval(store, source):
     sid, _, _ = await publish(store, source)
     (root / next(iter(b["assets"].values()))["storage_key"]).write_bytes(b"corrupted")
     with pytest.raises(ValueError):
-        queries.retrieve(store, "", source_id=sid)
+        queries.retrieve(store, "", source_id=sid, verify_readback=True)
 
 
 async def test_pipeline_resumes_cases_without_model_calls(store, source, tmp_path, monkeypatch):

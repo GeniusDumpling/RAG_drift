@@ -106,9 +106,9 @@ class DocumentGraphVectorIndex:
         self.backend_name = "memory" if _is_memory_url(url) else "qdrant"
         self._client: QdrantClient | None = None
         if self.backend_name == "qdrant":
-            self._client = (
-                QdrantClient(url=url) if timeout is None else QdrantClient(url=url, timeout=timeout)
-            )
+            from app.services.retrieval import get_shared_qdrant_client
+
+            self._client = get_shared_qdrant_client(url, timeout=timeout)
 
     def ensure_collection(self) -> None:
         if self.backend_name == "memory":
@@ -166,7 +166,57 @@ class DocumentGraphVectorIndex:
             ),
         )
 
-    def _upsert_points(self, rows: list[tuple[str, list[float], dict[str, Any]]]) -> None:
+    def _embed_many(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        if hasattr(self.embedding, "embed_batch"):
+            return self.embedding.embed_batch(texts)
+        return [self.embedding.embed(text) for text in texts]
+
+    def _is_source_current(self, source_id: str, build_id: str, expected_points: int) -> bool:
+        if self.backend_name == "memory":
+            col = _MEMORY_COLLECTIONS.get((self.url, self.collection))
+            if col is None:
+                return False
+            existing = [
+                pt for pt in col.points.values() if pt.payload.get("source_id") == source_id
+            ]
+            return len(existing) == expected_points and all(
+                pt.payload.get("build_id") == build_id for pt in existing
+            )
+
+        client = self._require_client()
+        if not client.collection_exists(collection_name=self.collection):
+            return False
+        source_cond = qdrant_models.FieldCondition(
+            key="source_id", match=qdrant_models.MatchValue(value=source_id)
+        )
+        total_source = client.count(
+            collection_name=self.collection,
+            count_filter=qdrant_models.Filter(must=[source_cond]),
+            exact=True,
+        ).count
+        if total_source != expected_points:
+            return False
+        if expected_points == 0:
+            return True
+        matching = client.count(
+            collection_name=self.collection,
+            count_filter=qdrant_models.Filter(
+                must=[
+                    source_cond,
+                    qdrant_models.FieldCondition(
+                        key="build_id", match=qdrant_models.MatchValue(value=build_id)
+                    ),
+                ]
+            ),
+            exact=True,
+        ).count
+        return matching == expected_points
+
+    def _upsert_points(
+        self, rows: list[tuple[str, list[float], dict[str, Any]]], *, batch_size: int = 256
+    ) -> None:
         self.ensure_collection()
         if not rows:
             return
@@ -176,13 +226,55 @@ class DocumentGraphVectorIndex:
                 col.points[pid] = _MemoryPoint(vector=vec, payload=payload)
             return
         client = self._require_client()
-        points = [
-            qdrant_models.PointStruct(id=pid, vector=vec, payload=payload)
-            for pid, vec, payload in rows
-        ]
-        client.upsert(collection_name=self.collection, points=points)
+        for start in range(0, len(rows), batch_size):
+            points = [
+                qdrant_models.PointStruct(id=pid, vector=vec, payload=payload)
+                for pid, vec, payload in rows[start : start + batch_size]
+            ]
+            client.upsert(collection_name=self.collection, points=points)
 
-    def sync_source(self, store: Any, source_id: str) -> dict[str, Any]:
+    def _sync_specs(
+        self,
+        source_id: str,
+        build_id: str,
+        entity_specs: list[tuple[str, str, dict[str, Any]]],
+        fact_specs: list[tuple[str, str, dict[str, Any]]],
+        *,
+        force: bool,
+    ) -> dict[str, Any]:
+        expected_points = len(entity_specs) + len(fact_specs)
+        if not force and self._is_source_current(source_id, build_id, expected_points):
+            return dict(
+                source_id=source_id,
+                build_id=build_id,
+                entities_indexed=len(entity_specs),
+                facts_indexed=len(fact_specs),
+                skipped=True,
+            )
+
+        all_specs = entity_specs + fact_specs
+        vectors = self._embed_many([text for _, text, _ in all_specs])
+        if len(vectors) != len(all_specs):
+            raise RuntimeError(
+                f"Embedding count mismatch: expected {len(all_specs)}, got {len(vectors)}"
+            )
+        rows = [
+            (pid, vec, payload)
+            for (pid, _, payload), vec in zip(all_specs, vectors, strict=True)
+        ]
+        self.delete_source(source_id)
+        self._upsert_points(rows)
+        return dict(
+            source_id=source_id,
+            build_id=build_id,
+            entities_indexed=len(entity_specs),
+            facts_indexed=len(fact_specs),
+            skipped=False,
+        )
+
+    def sync_source(
+        self, store: Any, source_id: str, *, force: bool = False
+    ) -> dict[str, Any]:
         """Verify active build in Neo4j and sync its entities & facts into Qdrant."""
         active = active_build(store, source_id)
         if not active:
@@ -198,7 +290,7 @@ class DocumentGraphVectorIndex:
 
         entity_records: dict[str, dict] = {}
         entity_surfaces: dict[str, list[str]] = {}
-        fact_rows: list[tuple[str, list[float], dict[str, Any]]] = []
+        fact_specs: list[tuple[str, str, dict[str, Any]]] = []
 
         for cid, result in output["cases"].items():
             case_meta = cases_by_id.get(cid, {})
@@ -209,7 +301,6 @@ class DocumentGraphVectorIndex:
             for fact in result["facts"]:
                 fid = fact_id(build_id, cid, fact)
                 text = _fact_text(manual, case_meta, fact, by_key)
-                vec = self.embedding.embed(text)
                 pages = sorted({int(ev["page"]) for ev in fact.get("source", [])})
                 p = fact["proposal"]
                 payload = {
@@ -225,12 +316,11 @@ class DocumentGraphVectorIndex:
                     "pages": pages,
                     "section_path": case_meta.get("section_path") or "",
                 }
-                fact_rows.append((_point_uuid("fact", source_id, build_id, fid), vec, payload))
+                fact_specs.append((_point_uuid("fact", source_id, build_id, fid), text, payload))
 
-        entity_rows: list[tuple[str, list[float], dict[str, Any]]] = []
+        entity_specs: list[tuple[str, str, dict[str, Any]]] = []
         for eid, ent in entity_records.items():
             text = _entity_text(manual, ent, entity_surfaces.get(eid, []))
-            vec = self.embedding.embed(text)
             payload = {
                 "point_type": "entity",
                 "source_id": source_id,
@@ -241,18 +331,13 @@ class DocumentGraphVectorIndex:
                 "scope_key": ent["scope_key"],
                 "model": manual["model"],
             }
-            entity_rows.append((_point_uuid("entity", source_id, build_id, eid), vec, payload))
+            entity_specs.append((_point_uuid("entity", source_id, build_id, eid), text, payload))
 
-        self.delete_source(source_id)
-        self._upsert_points(entity_rows + fact_rows)
-        return dict(
-            source_id=source_id,
-            build_id=build_id,
-            entities_indexed=len(entity_rows),
-            facts_indexed=len(fact_rows),
-        )
+        return self._sync_specs(source_id, build_id, entity_specs, fact_specs, force=force)
 
-    def sync_unified_source(self, store: Any, source_id: str) -> dict[str, Any]:
+    def sync_unified_source(
+        self, store: Any, source_id: str, *, force: bool = False
+    ) -> dict[str, Any]:
         """Verify unified KG publication and sync KGEntity / KGFact points into Qdrant."""
         from app.services.knowledge_graph.queries import verify as verify_shared
         from app.services.knowledge_graph.schema import Publication
@@ -268,14 +353,13 @@ class DocumentGraphVectorIndex:
         pub = Publication.model_validate_json(rows[0]["payload"])
         build_id = pub.build_id
 
-        entity_rows = []
+        entity_specs: list[tuple[str, str, dict[str, Any]]] = []
         for ent in pub.entities:
             text = f"{pub.metadata.get('model', '')} | {ent.name} | {ent.entity_type}".strip(" |")
-            vec = self.embedding.embed(text)
-            entity_rows.append(
+            entity_specs.append(
                 (
                     _point_uuid("entity", source_id, build_id, ent.id),
-                    vec,
+                    text,
                     {
                         "point_type": "entity",
                         "source_id": source_id,
@@ -290,7 +374,7 @@ class DocumentGraphVectorIndex:
             )
 
         ent_names = {e.id: e.name for e in pub.entities}
-        fact_rows = []
+        fact_specs: list[tuple[str, str, dict[str, Any]]] = []
         for fact in pub.facts:
             subj = ent_names.get(fact.subject, fact.subject)
             obj = ent_names.get(fact.object, fact.object) if fact.object else ""
@@ -308,11 +392,10 @@ class DocumentGraphVectorIndex:
                 ]
                 if part
             )
-            vec = self.embedding.embed(text)
-            fact_rows.append(
+            fact_specs.append(
                 (
                     _point_uuid("fact", source_id, build_id, fact.id),
-                    vec,
+                    text,
                     {
                         "point_type": "fact",
                         "source_id": source_id,
@@ -326,14 +409,7 @@ class DocumentGraphVectorIndex:
                 )
             )
 
-        self.delete_source(source_id)
-        self._upsert_points(entity_rows + fact_rows)
-        return dict(
-            source_id=source_id,
-            build_id=build_id,
-            entities_indexed=len(entity_rows),
-            facts_indexed=len(fact_rows),
-        )
+        return self._sync_specs(source_id, build_id, entity_specs, fact_specs, force=force)
 
     def search(
         self,
@@ -344,10 +420,11 @@ class DocumentGraphVectorIndex:
         point_type: str | None = None,
         limit: int = 10,
         score_threshold: float = 0.20,
+        query_vector: list[float] | None = None,
     ) -> list[dict[str, Any]]:
         if not query.strip():
             return []
-        qvec = self.embedding.embed(query)
+        qvec = query_vector if query_vector is not None else self.embedding.embed(query)
 
         if self.backend_name == "memory":
             col = _MEMORY_COLLECTIONS.get((self.url, self.collection))
@@ -425,6 +502,7 @@ def _hydrate_parent_context(
     *,
     document_database_url: str | None = None,
     upstream_bundle_dir: str | None = None,
+    pg_chunks_cache: dict[str, list[dict]] | None = None,
 ) -> list[dict]:
     pages = sorted({int(ev["page"]) for ev in fact.get("source", [])})
     section_path = (
@@ -452,6 +530,7 @@ def _hydrate_parent_context(
             pages=pages,
             section_path=section_path,
             chunk_ids=chunk_ids,
+            chunks_cache=pg_chunks_cache,
         )
         if rows:
             return [{**r, "source": "postgres"} for r in rows]
@@ -527,6 +606,7 @@ def hybrid_retrieve(
     document_database_url: str | None = None,
     upstream_bundle_dir: str | None = None,
     score_threshold: float = 0.20,
+    verify_readback: bool = False,
 ) -> dict[str, Any]:
     """Hybrid Vector (Qdrant) + Graph (Neo4j) + Parent Chunk (PG/bundle) + Crop retrieval."""
     if not 1 <= limit <= 100:
@@ -546,16 +626,18 @@ def hybrid_retrieve(
 
     active_builds: dict[str, str] = {}
     fact_lookup: dict[tuple[str, str], dict[str, Any]] = {}
+    entity_to_facts: dict[tuple[str, str], list[str]] = {}
     for sid in sources:
-        active = active_build(store, sid)
+        active = active_build(store, sid, strict=verify_readback)
         if not active:
             continue
-        verified = verify(store, sid)
-        if not verified["verified"]:
-            raise ValueError("图谱文本/图片证据回读不一致，拒绝返回")
         build, bundle, output = active
-        if verified.get("build_id") != build["id"]:
-            raise ValueError("查询期间有效构建已变化")
+        if verify_readback:
+            verified = verify(store, sid)
+            if not verified["verified"]:
+                raise ValueError("图谱文本/图片证据回读不一致，拒绝返回")
+            if verified.get("build_id") != build["id"]:
+                raise ValueError("查询期间有效构建已变化")
         active_builds[sid] = build["id"]
         manual = next(m for m in bundle["manuals"] if m["id"] == sid)
         cases_by_id = {c["id"]: c for c in bundle["cases"] if c["source_id"] == sid}
@@ -573,6 +655,14 @@ def hybrid_retrieve(
                     entities=entities,
                     fact=fact,
                 )
+                proposal = fact["proposal"]
+                subj = entities.get(proposal["subject"])
+                if subj:
+                    entity_to_facts.setdefault((sid, subj["id"]), []).append(fid)
+                obj_key = proposal.get("object")
+                obj = entities.get(obj_key) if obj_key else None
+                if obj and (not subj or obj["id"] != subj["id"]):
+                    entity_to_facts.setdefault((sid, obj["id"]), []).append(fid)
 
     candidates: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -591,56 +681,55 @@ def hybrid_retrieve(
     semantic_fact_hits = 0
     semantic_entity_hits = 0
     neo4j_expanded_hits = 0
+    semantic_enabled = vector_index is not None
+    fallback_reason: str | None = None
 
     if vector_index is not None and query.strip() and active_builds:
-        fact_hits = vector_index.search(
-            query,
-            source_id=source_id,
-            active_builds=active_builds,
-            point_type="fact",
-            limit=max(limit * 2, 12),
-            score_threshold=score_threshold,
-        )
-        semantic_fact_hits = len(fact_hits)
-        for hit in fact_hits:
-            pl = hit["payload"]
-            _record_hit(pl["source_id"], pl["fact_id"], hit["score"], "semantic_fact")
-
-        if expand_entities:
-            ent_hits = vector_index.search(
+        try:
+            qvec = vector_index.embedding.embed(query)
+            fact_hits = vector_index.search(
                 query,
                 source_id=source_id,
                 active_builds=active_builds,
-                point_type="entity",
-                limit=max(limit, 8),
+                point_type="fact",
+                limit=max(limit * 2, 12),
                 score_threshold=score_threshold,
+                query_vector=qvec,
             )
-            semantic_entity_hits = len(ent_hits)
-            for hit in ent_hits:
+            semantic_fact_hits = len(fact_hits)
+            for hit in fact_hits:
                 pl = hit["payload"]
-                sid = pl["source_id"]
-                bid = active_builds.get(sid)
-                eid = pl["entity_id"]
-                if not bid or not eid:
-                    continue
-                rows = store.read(
-                    "MATCH (:DGBuild {id:$bid})-[:HAS_CASE]->(:DGCase)-[:HAS_FACT]->(f:DGFact) "
-                    "WHERE EXISTS { MATCH (f)-[:SUBJECT]->(:VGEntity {id:$eid}) } "
-                    "OR EXISTS { MATCH (f)-[:OBJECT]->(:VGEntity {id:$eid}) } "
-                    "RETURN DISTINCT f.id AS fid LIMIT $k",
-                    bid=bid,
-                    eid=eid,
-                    k=max_expand_per_entity,
+                _record_hit(pl["source_id"], pl["fact_id"], hit["score"], "semantic_fact")
+
+            if expand_entities:
+                ent_hits = vector_index.search(
+                    query,
+                    source_id=source_id,
+                    active_builds=active_builds,
+                    point_type="entity",
+                    limit=max(limit, 8),
+                    score_threshold=score_threshold,
+                    query_vector=qvec,
                 )
-                for r in rows:
-                    neo4j_expanded_hits += 1
-                    _record_hit(
-                        sid,
-                        r["fid"],
-                        hit["score"] * 0.85,
-                        "semantic_entity_expand",
-                        anchor=pl.get("canonical_name") or eid,
-                    )
+                semantic_entity_hits = len(ent_hits)
+                for hit in ent_hits:
+                    pl = hit["payload"]
+                    sid = pl["source_id"]
+                    eid = pl["entity_id"]
+                    if not active_builds.get(sid) or not eid:
+                        continue
+                    for fid in entity_to_facts.get((sid, eid), [])[:max_expand_per_entity]:
+                        neo4j_expanded_hits += 1
+                        _record_hit(
+                            sid,
+                            fid,
+                            hit["score"] * 0.85,
+                            "semantic_entity_expand",
+                            anchor=pl.get("canonical_name") or eid,
+                        )
+        except Exception as exc:
+            semantic_enabled = False
+            fallback_reason = f"vector_backend_error:{type(exc).__name__}"
 
     # Lexical / substring fallback ensures exact model/code/parameter queries always work
     q_norm = normalized_name(query)
@@ -671,6 +760,7 @@ def hybrid_retrieve(
 
     items = []
     touched_sources = set()
+    pg_chunks_cache: dict[str, list[dict]] = {}
     for (sid, fid), score_info in ranked:
         info = fact_lookup[(sid, fid)]
         touched_sources.add(sid)
@@ -708,21 +798,27 @@ def hybrid_retrieve(
                 fact,
                 document_database_url=document_database_url,
                 upstream_bundle_dir=upstream_bundle_dir,
+                pg_chunks_cache=pg_chunks_cache,
             )
         items.append(item)
 
-    for sid in touched_sources:
-        _unchanged(store, sid, active_builds[sid])
+    if verify_readback:
+        for sid in touched_sources:
+            _unchanged(store, sid, active_builds[sid])
+
+    trace = dict(
+        semantic_enabled=semantic_enabled,
+        semantic_fact_hits=semantic_fact_hits,
+        semantic_entity_hits=semantic_entity_hits,
+        neo4j_expanded_hits=neo4j_expanded_hits,
+        lexical_hits=lexical_hits,
+        active_sources=len(active_builds),
+    )
+    if fallback_reason:
+        trace["fallback_reason"] = fallback_reason
 
     return dict(
         items=items,
         limit=limit,
-        trace=dict(
-            semantic_enabled=vector_index is not None,
-            semantic_fact_hits=semantic_fact_hits,
-            semantic_entity_hits=semantic_entity_hits,
-            neo4j_expanded_hits=neo4j_expanded_hits,
-            lexical_hits=lexical_hits,
-            active_sources=len(active_builds),
-        ),
+        trace=trace,
     )

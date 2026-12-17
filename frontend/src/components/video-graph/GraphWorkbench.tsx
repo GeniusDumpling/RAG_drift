@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import type { VideoGraphData, VideoGraphEdge, VideoGraphNode, VideoGraphOverview } from '../../api/types';
 import { InteractiveGraphCanvas } from './InteractiveGraphCanvas';
@@ -16,9 +16,17 @@ import {
   PREDICATE_LABELS,
 } from './presentation';
 import type { GraphAppearance, GraphLayoutMode, KnowledgeLensId } from './presentation';
-import { filterGraphByLens, findShortestKnowledgePath, lensMatchSets } from './data';
+import { findShortestKnowledgePath } from './data';
 import { MIN_GRAPH_COMPONENT_SIZE } from './limits';
 import { searchVideoGraphEntities } from '../../api/client';
+
+const ZH_COLLATOR = new Intl.Collator('zh-CN');
+const EMPTY_NODES: VideoGraphNode[] = [];
+const EMPTY_EDGES: VideoGraphEdge[] = [];
+const LENS_PREDICATE_SETS = KNOWLEDGE_LENSES.map((lens) => ({
+  id: lens.id,
+  predicates: lens.predicates ? new Set(lens.predicates) : null,
+}));
 
 type Props = {
   graph: VideoGraphData | null; overview: VideoGraphOverview | null;
@@ -55,11 +63,21 @@ export function GraphWorkbench(props: Props) {
   const [searchSelection, setSearchSelection] = useState<VideoGraphNode | null>(null);
   const [direction, setDirection] = useState<'all' | 'in' | 'out'>('all');
   const [appearance, setAppearance] = useState<GraphAppearance>({ ...DEFAULT_GRAPH_APPEARANCE });
-  const [appliedForces, setAppliedForces] = useState({ repulsion: DEFAULT_GRAPH_APPEARANCE.repulsion, linkDistance: DEFAULT_GRAPH_APPEARANCE.linkDistance });
+  const [appliedForces, setAppliedForces] = useState({
+    repulsion: DEFAULT_GRAPH_APPEARANCE.repulsion,
+    linkDistance: DEFAULT_GRAPH_APPEARANCE.linkDistance,
+  });
   useEffect(() => {
-    const timer = setTimeout(() => setAppliedForces({ repulsion: appearance.repulsion, linkDistance: appearance.linkDistance }), 220);
+    if (
+      appliedForces.repulsion === appearance.repulsion
+      && appliedForces.linkDistance === appearance.linkDistance
+    ) return;
+    const timer = setTimeout(() => setAppliedForces({
+      repulsion: appearance.repulsion,
+      linkDistance: appearance.linkDistance,
+    }), 220);
     return () => clearTimeout(timer);
-  }, [appearance.repulsion, appearance.linkDistance]);
+  }, [appearance.repulsion, appearance.linkDistance, appliedForces]);
   const search = useRef<HTMLInputElement>(null);
   const focusSearch = useRef(false);
   const [submittedSearch, setSubmittedSearch] = useState('');
@@ -89,12 +107,14 @@ export function GraphWorkbench(props: Props) {
     event.preventDefault();
     setSubmittedSearch(props.query.trim()); setSearchVersion(value => value + 1); setSelectedId(''); setPathTargetId(''); setSearchSelection(null); props.onClearEdge(); props.onSearch(event);
   }
-  function resetGlobal() {
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  const resetGlobal = useCallback(() => {
     setActiveLens('all'); setSelectedId(''); setPathTargetId(''); setSearchSelection(null); setSubmittedSearch(''); setSearchResults([]); setSearchError('');
     setAppearance((previous) => ({ ...previous, layoutMode: 'force' }));
-    props.onQuery(''); props.onClearEdge(); props.onEntityType(''); props.onHops(1);
-    setCanvasEpoch(value => value + 1); props.onClearFocus();
-  }
+    propsRef.current.onQuery(''); propsRef.current.onClearEdge(); propsRef.current.onEntityType(''); propsRef.current.onHops(1);
+    setCanvasEpoch(value => value + 1); propsRef.current.onClearFocus();
+  }, []);
   function changeEntityType(value: string) {
     setActiveLens('all'); setSelectedId(''); setPathTargetId(''); setSearchSelection(null); setSubmittedSearch(''); setSearchResults([]); setSearchError('');
     setAppearance((previous) => ({ ...previous, layoutMode: 'force' }));
@@ -106,38 +126,73 @@ export function GraphWorkbench(props: Props) {
     props.onClearEdge();
   }
 
-  const filteredGraph = useMemo(
-    () => (props.graph ? filterGraphByLens(props.graph, activeLens) : null),
-    [props.graph, activeLens],
-  );
-  const lensMatch = useMemo(
-    () => (props.graph && activeLens !== 'all' ? lensMatchSets(props.graph, activeLens) : null),
-    [props.graph, activeLens],
-  );
+  const { filteredGraph, lensMatch } = useMemo(() => {
+    if (!props.graph) return { filteredGraph: null, lensMatch: null };
+    if (activeLens === 'all') return { filteredGraph: props.graph, lensMatch: null };
+    const entry = LENS_PREDICATE_SETS.find((item) => item.id === activeLens);
+    if (!entry?.predicates) return { filteredGraph: props.graph, lensMatch: null };
+    const matchedEdges: VideoGraphEdge[] = [];
+    const nodeIds = new Set<string>();
+    const edgeIds = new Set<string>();
+    for (const edge of props.graph.edges) {
+      if (entry.predicates.has(edge.predicate)) {
+        matchedEdges.push(edge);
+        edgeIds.add(edge.id);
+        nodeIds.add(edge.source);
+        nodeIds.add(edge.target);
+      }
+    }
+    return {
+      filteredGraph: {
+        nodes: props.graph.nodes.filter((node) => nodeIds.has(node.id)),
+        edges: matchedEdges,
+        truncated: props.graph.truncated,
+      },
+      lensMatch: { nodeIds, edgeIds },
+    };
+  }, [props.graph, activeLens]);
   const displayedGraph = props.graph;
   const lensCounts = useMemo(() => {
     const map = new Map<KnowledgeLensId, number>();
-    for (const lens of KNOWLEDGE_LENSES) {
-      if (!props.graph) { map.set(lens.id, 0); continue; }
-      if (!lens.predicates) { map.set(lens.id, props.graph.edges.length); continue; }
-      const allowed = new Set(lens.predicates);
-      map.set(lens.id, props.graph.edges.filter(edge => allowed.has(edge.predicate)).length);
+    for (const lens of LENS_PREDICATE_SETS) map.set(lens.id, 0);
+    if (!props.graph) return map;
+    map.set('all', props.graph.edges.length);
+    for (const edge of props.graph.edges) {
+      for (const lens of LENS_PREDICATE_SETS) {
+        if (lens.predicates?.has(edge.predicate)) {
+          map.set(lens.id, (map.get(lens.id) ?? 0) + 1);
+        }
+      }
     }
     return map;
   }, [props.graph]);
 
-  const nodes = displayedGraph?.nodes ?? [];
-  const edges = displayedGraph?.edges ?? [];
+  const nodes = displayedGraph?.nodes ?? EMPTY_NODES;
+  const edges = displayedGraph?.edges ?? EMPTY_EDGES;
+  const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+  const labels = useMemo(() => new Map(nodes.map((node) => [node.id, node.label])), [nodes]);
   // Recreate the WebGL scene when its buffers change size. The official extension
   // caches sphere geometry and cannot safely reuse all resized instance buffers.
   const sceneKey = useMemo(() => displayedGraph
     ? [...displayedGraph.nodes.map((node) => node.id), ...displayedGraph.edges.map((edge) => edge.id)].join(':')
     : '', [displayedGraph]);
-  const selected = nodes.find((node) => node.id === selectedId) ?? (searchSelection?.id === selectedId ? searchSelection : null);
-  const labels = new Map(nodes.map((node) => [node.id, node.label]));
-  const related = edges.filter((edge) => edge.source === selectedId || edge.target === selectedId);
-  const incoming = related.filter((edge) => edge.target === selectedId);
-  const outgoing = related.filter((edge) => edge.source === selectedId);
+  const selected = nodeById.get(selectedId) ?? (searchSelection?.id === selectedId ? searchSelection : null);
+  const { related, incoming, outgoing } = useMemo(() => {
+    if (!selectedId) return { related: EMPTY_EDGES, incoming: EMPTY_EDGES, outgoing: EMPTY_EDGES };
+    const rel: VideoGraphEdge[] = [];
+    const inc: VideoGraphEdge[] = [];
+    const out: VideoGraphEdge[] = [];
+    for (const edge of edges) {
+      const isSource = edge.source === selectedId;
+      const isTarget = edge.target === selectedId;
+      if (isSource || isTarget) {
+        rel.push(edge);
+        if (isTarget) inc.push(edge);
+        if (isSource) out.push(edge);
+      }
+    }
+    return { related: rel, incoming: inc, outgoing: out };
+  }, [edges, selectedId]);
   const visibleLinks = direction === 'in' ? incoming : direction === 'out' ? outgoing : related;
 
   const knowledgePath = useMemo(
@@ -149,8 +204,10 @@ export function GraphWorkbench(props: Props) {
     [knowledgePath],
   );
   const pathCandidates = useMemo(
-    () => nodes.filter((node) => node.id !== selectedId).sort((a, b) => a.label.localeCompare(b.label, 'zh-CN')),
-    [nodes, selectedId],
+    () => (panelOpen && panelTab === 'links' && selected
+      ? nodes.filter((node) => node.id !== selectedId).sort((a, b) => ZH_COLLATOR.compare(a.label, b.label))
+      : EMPTY_NODES),
+    [nodes, selectedId, panelOpen, panelTab, selected],
   );
   const typeCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -168,37 +225,46 @@ export function GraphWorkbench(props: Props) {
     [edges],
   );
 
-  function selectNode(node: VideoGraphNode | null) {
-    setSearchSelection(node && !nodes.some(item => item.id === node.id) ? node : null);
-    setSelectedId(node?.id ?? ''); setPathTargetId(''); props.onClearEdge();
+  const nodeByIdRef = useRef(nodeById);
+  nodeByIdRef.current = nodeById;
+  const selectNode = useCallback((node: VideoGraphNode | null) => {
+    setSearchSelection(node && !nodeByIdRef.current.has(node.id) ? node : null);
+    setSelectedId(node?.id ?? ''); setPathTargetId(''); propsRef.current.onClearEdge();
     if (node) { setPanelTab('links'); setPanelOpen(true); }
-  }
-  function selectEdge(edge: VideoGraphEdge) {
-    setSelectedId(''); props.onEdge(edge); setPanelTab('links'); setPanelOpen(true);
-  }
+  }, []);
+  const selectEdge = useCallback((edge: VideoGraphEdge) => {
+    setSelectedId(''); propsRef.current.onEdge(edge); setPanelTab('links'); setPanelOpen(true);
+  }, []);
   function configure<K extends keyof GraphAppearance>(key: K, value: GraphAppearance[K]) {
     if (key === 'showLabels' && dimension === '3d') { setLabels3D(Boolean(value)); return; }
     setAppearance((previous) => ({ ...previous, [key]: value }));
   }
-  function changeDimension(value: GraphDimension, message = '') {
+  const changeDimension = useCallback((value: GraphDimension, message = '') => {
     setDimensionNotice(message); setDimension(value);
     try { localStorage.setItem('video-graph-dimension', value); } catch { /* Optional preference. */ }
-  }
+  }, []);
+  const handleUnavailable = useCallback((message: string) => changeDimension('2d', message), [changeDimension]);
   const showLabels = dimension === '3d' ? labels3D : appearance.showLabels;
   const layoutMode: GraphLayoutMode = appearance.layoutMode ?? 'force';
-  function exploreNode(node: VideoGraphNode) {
-    if (dimension === '2d' && props.expandedIds?.includes(node.id) && props.onCollapse) props.onCollapse(node);
-    else return props.onExpand(node);
-    return Promise.resolve();
-  }
+  const canvasAppearance = useMemo(
+    () => ({ ...appearance, ...appliedForces, showLabels }),
+    [appearance, appliedForces, showLabels],
+  );
+  const exploreNode = useCallback((node: VideoGraphNode) => {
+    if (dimension === '2d' && propsRef.current.expandedIds?.includes(node.id) && propsRef.current.onCollapse) {
+      propsRef.current.onCollapse(node);
+      return Promise.resolve();
+    }
+    return propsRef.current.onExpand(node);
+  }, [dimension]);
   useEffect(() => {
-    if (selectedId && !nodes.some((node) => node.id === selectedId) && searchSelection?.id !== selectedId) {
+    if (selectedId && !nodeById.has(selectedId) && searchSelection?.id !== selectedId) {
       setSelectedId(''); setPathTargetId('');
     }
-  }, [displayedGraph, selectedId, searchSelection, nodes]);
+  }, [nodeById, selectedId, searchSelection]);
   useEffect(() => {
-    if (pathTargetId && !nodes.some((node) => node.id === pathTargetId)) setPathTargetId('');
-  }, [displayedGraph, pathTargetId, nodes]);
+    if (pathTargetId && !nodeById.has(pathTargetId)) setPathTargetId('');
+  }, [nodeById, pathTargetId]);
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
       const target = event.target instanceof Element ? event.target : null;
@@ -267,9 +333,9 @@ export function GraphWorkbench(props: Props) {
         {props.graph && props.graph.nodes.length > 0 && filteredGraph && filteredGraph.nodes.length === 0 ? <div className="ow-canvas-notice" role="status"><GraphIcon name="layers" size={28} /><h2>当前子图暂无“{activeLensMeta.label}”关系</h2><p>{activeLensMeta.description}。可切换回全景网络，或搜索并展开相关实体。</p><button type="button" onClick={() => changeLens('all')}>切换回全景网络</button></div> : null}
         {displayedGraph && nodes.length > 0 ? <InteractiveGraphCanvas
           key={dimension === '3d' ? `${dimension}:${sceneKey}` : `${dimension}:${canvasEpoch}`} dimension={dimension}
-          onUnavailable={(message) => changeDimension('2d', message)} graph={displayedGraph} focusId={props.focusId}
+          onUnavailable={handleUnavailable} graph={displayedGraph} focusId={props.focusId}
           selectedEdge={props.selectedEdge?.id ?? ''} expandingId={props.expandingId}
-          activeNodeId={selectedId} appearance={{ ...appearance, ...appliedForces, showLabels }} onSelect={selectNode}
+          activeNodeId={selectedId} appearance={canvasAppearance} onSelect={selectNode}
           onFocus={props.onFocus} onExpand={exploreNode} expandedIds={props.expandedIds} onEdge={selectEdge} onGlobal={resetGlobal}
           highlightedPath={highlightedPath} activeLens={activeLens} lensContextMode="dim-context"
           lensMatch={lensMatch} /> : null}

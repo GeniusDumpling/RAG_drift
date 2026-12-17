@@ -2,6 +2,7 @@
 
 import re
 import uuid
+from functools import lru_cache
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -177,7 +178,8 @@ def canonical_name(value, kind):
     return SOFTWARE_ALIASES.get(normalized(name), name) if kind == "software" else name
 
 
-def policy_id(settings):
+@lru_cache(maxsize=1)
+def _policy_file_digests() -> list[tuple[str, str]]:
     here = Path(__file__).parent
     files = [
         here / n
@@ -190,11 +192,15 @@ def policy_id(settings):
             "client.py",
         )
     ]
+    return [(p.name, digest(p.read_text())) for p in files]
+
+
+def policy_id(settings):
     return (
         "forum-graph-v2:"
         + digest(
             [
-                [(p.name, digest(p.read_text())) for p in files],
+                _policy_file_digests(),
                 settings.llm_model,
                 settings.forum_graph_max_topic_chars,
                 digest(settings.base_url),

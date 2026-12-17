@@ -2,6 +2,7 @@
 
 import html
 import re
+from functools import cached_property
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -19,6 +20,15 @@ from .schema import Record, Span
 FORUMS = {"ardupilot", "px4"}
 BASES = {"ardupilot": "https://discuss.ardupilot.org", "px4": "https://discuss.px4.io"}
 SOURCE_VERSION = "forum-source-v1"
+_FORUM_TOPIC_TASKS_TABLE = Table(
+    "forum_topic_tasks",
+    MetaData(),
+    Column("source_site_id", Uuid()),
+    Column("topic_id", Integer()),
+    Column("snapshot_id", Uuid()),
+    Column("process_status", String()),
+)
+_FORUM_TASKS_TABLE_EXISTS: set[tuple[int, str | None]] = set()
 
 
 class SourceNotReady(ValueError):
@@ -81,15 +91,15 @@ class Material(Record):
     category_path: list[dict] = Field(default_factory=list)
     posts: list[Post]
 
-    @property
+    @cached_property
     def external_id(self):
         return f"{urlsplit(self.base_url).netloc.lower()}:{self.topic_id}"
 
-    @property
+    @cached_property
     def source_id(self):
         return "forum:" + self.external_id
 
-    @property
+    @cached_property
     def semantic_hash(self):
         return digest(
             [
@@ -101,7 +111,7 @@ class Material(Record):
             ]
         )
 
-    @property
+    @cached_property
     def fingerprint(self):
         # Fetch timestamps/snapshot IDs and popularity do not invalidate a build.
         return digest(
@@ -121,6 +131,12 @@ class Material(Record):
                 ],
             ]
         )
+
+    def model_copy(self, *args, **kwargs):
+        copied = super().model_copy(*args, **kwargs)
+        for name in ("external_id", "source_id", "semantic_hash", "fingerprint"):
+            copied.__dict__.pop(name, None)
+        return copied
 
     def post(self, post_id):
         return next(p for p in self.posts if p.id == post_id)
@@ -362,16 +378,12 @@ def load_material(session, content_id, *, lock=False, require_tasks=True):
     if require_tasks:
         connection = session.connection()
         schema = connection.get_execution_options().get("schema_translate_map", {}).get(None)
-        if not inspect(connection).has_table("forum_topic_tasks", schema=schema):
-            raise SourceNotReady("缺少论坛加工状态，无法确认来源现时性")
-        task = Table(
-            "forum_topic_tasks",
-            MetaData(),
-            Column("source_site_id", Uuid()),
-            Column("topic_id", Integer()),
-            Column("snapshot_id", Uuid()),
-            Column("process_status", String()),
-        )
+        table_key = (id(connection.engine), schema)
+        if table_key not in _FORUM_TASKS_TABLE_EXISTS:
+            if not inspect(connection).has_table("forum_topic_tasks", schema=schema):
+                raise SourceNotReady("缺少论坛加工状态，无法确认来源现时性")
+            _FORUM_TASKS_TABLE_EXISTS.add(table_key)
+        task = _FORUM_TOPIC_TASKS_TABLE
         row = session.execute(
             select(task.c.snapshot_id, task.c.process_status).where(
                 task.c.source_site_id == item.source_site_id,

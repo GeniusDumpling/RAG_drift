@@ -56,7 +56,10 @@ function resolveAssetHref(url: string): string {
   return url.startsWith('http://') || url.startsWith('https://') ? url : `${base}${url}`;
 }
 
-export function VideoGraphPage({ onOpenContent, source = 'video' }: { onOpenContent: (id: string) => void; source?: 'video' | 'forum' | 'document' }) {
+export function VideoGraphPage({ onOpenContent, source = 'video' }: {
+  onOpenContent: (id: string) => void;
+  source?: 'video' | 'forum' | 'document';
+}) {
   const forum = source === 'forum';
   const documentMode = source === 'document';
   const loadGraph = documentMode ? getDocumentGraph : forum ? getForumGraph : getVideoGraph;

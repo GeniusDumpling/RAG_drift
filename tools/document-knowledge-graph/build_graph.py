@@ -8,6 +8,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+import httpx
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "backend"), str(ROOT)]
 
@@ -70,6 +72,7 @@ def parser():
     idx.add_argument("--qdrant-url", help="覆盖 DOCUMENT_GRAPH_QDRANT_URL")
     idx.add_argument("--collection", help="覆盖 DOCUMENT_GRAPH_QDRANT_COLLECTION")
     idx.add_argument("--unified", action="store_true", help="同步统一图谱 KGEntity/KGFact")
+    idx.add_argument("--force", action="store_true", help="强制全量重建语义索引，不跳过已存在版本")
 
     hq = sub.add_parser("hybrid-query", help="执行 Qdrant 语义 + Neo4j 子图扩展 + 父块回源检索")
     hq.add_argument("--q", default="")
@@ -187,7 +190,6 @@ def main(argv=None):
                                 sids = [r["id"] for r in rows]
                             else:
                                 sids = [args.source_id]
-                            synced = [vidx.sync_unified_source(store, sid) for sid in sids]
                         else:
                             if not args.source_id:
                                 rows = store.read(
@@ -197,7 +199,24 @@ def main(argv=None):
                                 sids = [r["id"] for r in rows]
                             else:
                                 sids = [args.source_id]
-                            synced = [vidx.sync_source(store, sid) for sid in sids]
+                        synced = []
+                        total = len(sids)
+                        for pos, sid in enumerate(sids, 1):
+                            res = (
+                                vidx.sync_unified_source(store, sid, force=args.force)
+                                if args.unified
+                                else vidx.sync_source(store, sid, force=args.force)
+                            )
+                            synced.append(res)
+                            if total > 1:
+                                mode = "skipped" if res.get("skipped") else "indexed"
+                                print(
+                                    f"[index-vectors] {pos}/{total} {sid[:12]} -> "
+                                    f"entities={res['entities_indexed']} "
+                                    f"facts={res['facts_indexed']} ({mode})",
+                                    file=sys.stderr,
+                                    flush=True,
+                                )
                         result = dict(status="indexed", sources=synced)
                     elif args.command == "hybrid-query":
                         try:
@@ -247,7 +266,21 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 1 if result.get("status") == "incomplete" or result.get("verified") is False else 0
     except Exception as exc:
-        print(json.dumps(dict(status="error", error_type=type(exc).__name__), ensure_ascii=False))
+        err_payload: dict[str, object] = dict(status="error", error_type=type(exc).__name__)
+        if isinstance(exc, httpx.HTTPStatusError):
+            err_payload["http_status"] = exc.response.status_code
+            reason = ""
+            try:
+                body = exc.response.json()
+                if isinstance(body, dict):
+                    reason = str(body.get("message") or body.get("code") or "")
+            except Exception:
+                reason = ""
+            if not reason:
+                reason = exc.response.reason_phrase or ""
+            if reason:
+                err_payload["http_reason"] = reason[:200]
+        print(json.dumps(err_payload, ensure_ascii=False))
         return 1
 
 

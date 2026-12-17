@@ -224,12 +224,7 @@ def main(argv: list[str] | None = None) -> int:
             with Session(engine) as session:
                 emit(inventory(session, args))
             return 0
-        version = extraction_version(
-            args.extractor_version,
-            settings.llm_model,
-            settings.video_graph_reasoning_effort,
-            settings.video_graph_extraction_effort,
-        )
+        version = extraction_version(args.extractor_version, settings.llm_model)
         if args.command == "pipeline":
             extractor = (
                 SimpleNamespace(version=version)

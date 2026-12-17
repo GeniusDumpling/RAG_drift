@@ -129,7 +129,6 @@ class ComparisonLLMClient:
         temperature: float = 0.0,
         timeout_seconds: float = 120.0,
         max_tokens: int = 8192,
-        reasoning_effort: str = "none",
         cache: DiskResponseCache | None = None,
     ) -> None:
         settings = LLMSettings()
@@ -139,7 +138,6 @@ class ComparisonLLMClient:
         self.temperature = temperature
         self.timeout_seconds = timeout_seconds
         self.max_tokens = max_tokens
-        self.reasoning_effort = reasoning_effort
         self.cache = cache
         self.endpoint_hash = _stable_hash([self.base_url, self.api_key or ""])
 
@@ -154,11 +152,6 @@ class ComparisonLLMClient:
                 {"role": "user", "content": user},
             ],
         }
-        if self.model.lower().startswith("deepseek"):
-            body["thinking"] = {
-                "type": "disabled" if self.reasoning_effort == "none" else "enabled"
-            }
-            body["reasoning_effort"] = self.reasoning_effort
         return body
 
     def _call_live(self, body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:

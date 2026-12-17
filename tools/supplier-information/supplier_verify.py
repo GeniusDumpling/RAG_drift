@@ -11,6 +11,7 @@ import re
 import time
 import uuid
 from datetime import datetime
+from urllib.parse import urldefrag
 
 import db_ingest
 import requests as requests
@@ -49,6 +50,7 @@ VERIFY_SYSTEM_PROMPT = """你是无人机上游供应链验证分析师，仅依
 多来源使用多个evidence对象，每个对象只能包含一个URL和一段连续原文。
 引用中禁止添加“网页1指出”等说明、拼接不连续句子或使用省略号代替原文。
 不要把多个URL用分号拼在一起。确认或否定必须提供至少一条原文证据；无证据输出待确认。
+原始抽取来源仅作参考。确认或否定至少应引用一条来自新增来源的直接证据；只有原始来源时输出待确认。
 """
 
 
@@ -65,6 +67,7 @@ def build_user_content(supplier: str, supply_hint: str, docs: list) -> str:
         lines.append(f"===== 网页 {i} =====")
         lines.append(f"标题：{d['title']}")
         lines.append(f"地址：{d['url']}")
+        lines.append("来源类别：" + ("原始抽取来源" if d.get("original") else "新增来源"))
         if d.get("date"):
             lines.append("来源日期：" + d["date"])
         lines.append(d["body"])
@@ -160,6 +163,7 @@ def _verify_supplier(base, api_key, sup, search_conf, llm_conf, verify_conf):
     base["searched"] = len(refs)
     # Original evidence is retrieved again; search snippets alone never prove a relationship.
     sources = [{"url": url, "title": "Original source"} for url in sup.get("sources", [])]
+    original_urls = {urldefrag(source["url"])[0] for source in sources}
     sources.extend(refs)
     seen, docs = set(), []
     fetch_limit = int(verify_conf.get("fetch_limit", 0))
@@ -175,6 +179,7 @@ def _verify_supplier(base, api_key, sup, search_conf, llm_conf, verify_conf):
             docs.append(
                 {
                     "url": url,
+                    "original": urldefrag(url)[0] in original_urls,
                     "title": ref.get("title", url),
                     "date": ref.get("date") or publication_date(body),
                     "body": evidence_excerpt(body, sup["supplier"]),
@@ -217,6 +222,11 @@ def _verify_supplier(base, api_key, sup, search_conf, llm_conf, verify_conf):
     grounded = match_evidence(parsed["candidates"], docs)
     if verdict in {"确认", "否定"} and not grounded:
         raise ValueError("LLM verdict has no matching source URL and verbatim quote")
+    only_original = bool(grounded) and all(
+        urldefrag(item["url"])[0] in original_urls for item in grounded
+    )
+    if only_original:
+        verdict, confidence = "待确认", "疑似"
     models, years = set(), set()
     proposed_models = parsed.get("models", [])
     proposed_years = parsed.get("evidence_years", [])
@@ -240,6 +250,8 @@ def _verify_supplier(base, api_key, sup, search_conf, llm_conf, verify_conf):
         "- 供应内容/模块：" + str(parsed.get("supply", "")),
         "- 关系类型：" + str(parsed.get("relation_type", "")),
     ]
+    if only_original:
+        evidence_lines.append("- 复核说明：仅引用原始抽取来源，尚无新增来源佐证。")
     for item in grounded:
         evidence_lines.extend(["- 依据（引用原文）：" + item["quote"], "- 来源URL：" + item["url"]])
     base.update(

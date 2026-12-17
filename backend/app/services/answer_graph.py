@@ -1,6 +1,7 @@
 """Ground graph recall in searchable source chunks and merge by chunk identity."""
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
@@ -17,6 +18,8 @@ from app.services.graph_retrieval import retrieve_graph_context
 from app.services.retrieval import _hydrate_and_rank_evidence, _SearchHit
 from app.services.video_graph.grounding import source_span
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class GraphRecall:
@@ -32,10 +35,7 @@ async def recall_graph_evidence(
     evidence: list[EvidenceObject] = []
     if settings.answer_graph_enabled:
         try:
-            async with (
-                session.begin_nested(),
-                asyncio.timeout(settings.answer_graph_timeout_seconds),
-            ):
+            async with asyncio.timeout(settings.answer_graph_timeout_seconds):
                 result = await retrieve_graph_context(
                     session,
                     GraphRetrieveRequest(query=query[:1000], top_k=settings.answer_graph_top_k),
@@ -70,23 +70,28 @@ async def recall_graph_evidence(
                     snippet_terms=(),
                     max_per_content=2,
                 )
-                texts = dict(
-                    (
-                        await session.execute(
-                            select(ContentChunk.id, ContentChunk.display_text).where(
-                                ContentChunk.id.in_([item.chunk_id for item in evidence])
+                texts = (
+                    dict(
+                        (
+                            await session.execute(
+                                select(ContentChunk.id, ContentChunk.display_text).where(
+                                    ContentChunk.id.in_([item.chunk_id for item in evidence])
+                                )
                             )
                         )
+                        .tuples()
+                        .all()
                     )
-                    .tuples()
-                    .all()
+                    if evidence
+                    else {}
                 )
                 for item in evidence:
+                    text = texts.get(item.chunk_id, "")
                     item.graph_evidence = [
                         entry
                         for entry in grounded[item.chunk_id]
                         if entry.content_item_id == item.content_item_id
-                        and source_span(texts[item.chunk_id], entry.quote) is not None
+                        and (entry.quote in text or source_span(text, entry.quote) is not None)
                     ][:3]
                 evidence = [item for item in evidence if item.graph_evidence]
                 trace.update(
@@ -97,6 +102,7 @@ async def recall_graph_evidence(
                 )
         except Exception as exc:
             # Keep credentials, source text and provider error bodies out of logs.
+            logger.warning("Video graph recall fallback: %s", type(exc).__name__)
             evidence = []
             trace.update(status="fallback", reason=type(exc).__name__)
     if settings.answer_graph_enabled and getattr(settings, "forum_graph_enabled", False):
@@ -125,10 +131,16 @@ def merge_graph_evidence(
             item = items[index]
             previous = merged.get(item.chunk_id)
             if previous is None:
-                candidate = regular_by_id.get(item.chunk_id, item).model_copy(deep=True)
+                base = regular_by_id.get(item.chunk_id, item)
                 graph_item = graph_by_id.get(item.chunk_id)
                 if graph_item is not None:
-                    candidate.graph_evidence = graph_item.graph_evidence
-                    candidate.forum_graph_evidence = graph_item.forum_graph_evidence
+                    candidate = base.model_copy(
+                        update={
+                            "graph_evidence": list(graph_item.graph_evidence),
+                            "forum_graph_evidence": list(graph_item.forum_graph_evidence),
+                        }
+                    )
+                else:
+                    candidate = base
                 merged[item.chunk_id] = candidate
     return list(merged.values())

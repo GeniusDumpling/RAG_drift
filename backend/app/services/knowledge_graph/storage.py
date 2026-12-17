@@ -14,11 +14,21 @@ def initialize(driver, database):
                 f"CREATE CONSTRAINT {label.lower()}_id IF NOT EXISTS "
                 f"FOR (n:{label}) REQUIRE n.id IS UNIQUE"
             ).consume()
+        for name, label, props in (
+            ("kgsource_active", "KGSource", "n.active_build_id, n.withdrawn"),
+            ("kgsource_type", "KGSource", "n.source_type"),
+            ("kgentity_normalized", "KGEntity", "n.normalized_name"),
+            ("kgfact_predicate", "KGFact", "n.predicate"),
+        ):
+            session.run(
+                f"CREATE INDEX {name} IF NOT EXISTS FOR (n:{label}) ON ({props})"
+            ).consume()
 
 
 def projection(publication):
     """Deterministic immutable rows used for writing and independent graph readback."""
     p = publication
+    build_id = p.build_id
     entities, facts, mentions, evidence = {}, {}, {}, {}
     for entity in p.entities:
         entities[entity.id] = dict(
@@ -29,26 +39,30 @@ def projection(publication):
             scope=entity.scope,
         )
         for index, item in enumerate(entity.mentions):
-            mid = digest([p.build_id, entity.id, index, item.model_dump()])
-            mentions[mid] = dict(id=mid, entity=entity.id, data_json=encode(item.model_dump()))
+            item_dump = item.model_dump()
+            mid = digest([build_id, entity.id, index, item_dump])
+            mentions[mid] = dict(id=mid, entity=entity.id, data_json=encode(item_dump))
     for index, fact in enumerate(p.facts):
         props = fact.model_dump(exclude={"evidence"})
-        facts[fact.id] = dict(
-            id=fact.id,
+        fid = fact.id
+        encoded_props = encode(props)
+        facts[fid] = dict(
+            id=fid,
             subject=fact.subject,
             object=fact.object,
             predicate=fact.predicate,
             kind=fact.kind,
             assertion=fact.assertion,
-            data_json=encode(props),
-            search_text=normalized(encode(props)),
+            data_json=encoded_props,
+            search_text=normalized(encoded_props),
         )
         for number, item in enumerate(fact.evidence):
-            eid = digest([p.build_id, index, fact.id, number, item.model_dump()])
+            item_dump = item.model_dump()
+            eid = digest([build_id, index, fid, number, item_dump])
             evidence[eid] = dict(
                 id=eid,
-                fact=fact.id,
-                data_json=encode(item.model_dump()),
+                fact=fid,
+                data_json=encode(item_dump),
                 search_text=normalized(item.quote),
             )
     return dict(entities=entities, facts=facts, mentions=mentions, evidence=evidence)

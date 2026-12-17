@@ -1,4 +1,4 @@
-import { ChangeEvent, useEffect, useMemo, useState } from 'react';
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 
 import { getContent, listContents } from '../api/client';
 import { itemTypeLabel } from '../utils/links';
@@ -35,7 +35,7 @@ async function listContentsForView(contentViewType: ContentViewType): Promise<Pa
   ]);
   return {
     items: [...threadsPage.items, ...postsPage.items, ...commentsPage.items].sort(
-      (left, right) => Date.parse(right.fetched_at) - Date.parse(left.fetched_at),
+      (left, right) => right.fetched_at.localeCompare(left.fetched_at),
     ),
     total: threadsPage.total + postsPage.total + commentsPage.total,
     limit: threadsPage.limit + postsPage.limit + commentsPage.limit,
@@ -53,6 +53,9 @@ export function ContentDetailPage({ selectedContentId: externallySelectedContent
   const [listLoading, setListLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
 
+  const externalIdRef = useRef(externallySelectedContentId);
+  externalIdRef.current = externallySelectedContentId;
+
   useEffect(() => {
     if (contentViewType === 'document') {
       setListLoading(false);
@@ -65,7 +68,7 @@ export function ContentDetailPage({ selectedContentId: externallySelectedContent
       .then((page) => {
         if (!ignore) {
           setContents(page);
-          setActiveContentId((current) => current || externallySelectedContentId || page.items[0]?.id || '');
+          setActiveContentId((current) => current || externalIdRef.current || page.items[0]?.id || '');
         }
       })
       .catch((caught) => {
@@ -82,7 +85,7 @@ export function ContentDetailPage({ selectedContentId: externallySelectedContent
     return () => {
       ignore = true;
     };
-  }, [contentViewType, externallySelectedContentId]);
+  }, [contentViewType]);
 
   useEffect(() => {
     if (externallySelectedContentId) {

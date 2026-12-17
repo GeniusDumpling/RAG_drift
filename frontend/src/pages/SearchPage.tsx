@@ -20,7 +20,6 @@ export function SearchPage({ initialQuery = '', onOpenContent, mode = 'search' }
   const [sourceSiteId, setSourceSiteId] = useState('');
   const [itemType, setItemType] = useState('');
   const [topKInput, setTopKInput] = useState('10');
-  const [rawEvidence, setRawEvidence] = useState<EvidenceObject[]>([]);
   const [evidence, setEvidence] = useState<EvidenceObject[]>([]);
   const [queryRecord, setQueryRecord] = useState<SearchQueryRead>();
   const [answerText, setAnswerText] = useState('');
@@ -33,7 +32,6 @@ export function SearchPage({ initialQuery = '', onOpenContent, mode = 'search' }
   }, [initialQuery]);
 
   function clearResults() {
-    setRawEvidence([]);
     setEvidence([]);
     setQueryRecord(undefined);
     setAnswerText('');
@@ -73,12 +71,9 @@ export function SearchPage({ initialQuery = '', onOpenContent, mode = 'search' }
     setError('');
     try {
       const response = await search(request);
-      setRawEvidence(response.evidence);
       setEvidence(deduplicateVideoEvidence(response.evidence));
       setQueryRecord(response.query);
     } catch (caught) {
-      setEvidence([]);
-      setQueryRecord(undefined);
       setError(formatErrorMessage('检索失败', caught));
     } finally {
       setLoading(false);
@@ -97,14 +92,10 @@ export function SearchPage({ initialQuery = '', onOpenContent, mode = 'search' }
     setError('');
     try {
       const response = await answer(request);
-      setRawEvidence(response.supporting_evidence);
       setEvidence(deduplicateVideoEvidence(response.supporting_evidence));
       setQueryRecord(response.query);
       setAnswerText(response.answer);
     } catch (caught) {
-      setEvidence([]);
-      setQueryRecord(undefined);
-      setAnswerText('');
       setError(formatErrorMessage('生成答案失败', caught));
     } finally {
       setLoading(false);

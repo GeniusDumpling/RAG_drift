@@ -1,9 +1,9 @@
 """Serve source-identified iFixit assets and attach only the cited step's images."""
 
-import hashlib
 import json
 import os
 import re
+from functools import lru_cache
 from pathlib import Path
 
 from app.schemas.search import ImageEvidence
@@ -20,25 +20,39 @@ def device_identity(category: str) -> str:
     return "".join(parts)
 
 
-def query_devices(query: str, fallback_categories: list[str]) -> set[str]:
-    try:
-        categories = json.loads((media_root() / "devices.json").read_text())["categories"]
-    except (OSError, ValueError, KeyError):
-        categories = fallback_categories
-    matches = []
+@lru_cache(maxsize=8)
+def _compiled_device_patterns(
+    categories: tuple[str, ...],
+) -> tuple[tuple[re.Pattern[str], str], ...]:
+    compiled: list[tuple[re.Pattern[str], str]] = []
     for category in categories:
         parts = re.findall(r"[a-z]+|[0-9]+", category.casefold())
-        if not parts or len(device_identity(category)) < 5:
+        identity = device_identity(category)
+        if not parts or len(identity) < 5:
             continue
         aliases = [parts]
         if parts[0] in _BRANDS:
             aliases.append(parts[1:])
         for alias in aliases:
             pattern = r"(?<![a-z0-9])" + r"[\s_-]*".join(map(re.escape, alias)) + r"(?![a-z0-9])"
-            matches.extend(
-                (m.start(), m.end(), device_identity(category))
-                for m in re.finditer(pattern, query, re.I)
-            )
+            compiled.append((re.compile(pattern, re.I), identity))
+    return tuple(compiled)
+
+
+@lru_cache(maxsize=8)
+def _cached_device_categories(devices_path: str, mtime_ns: int) -> tuple[str, ...]:
+    return tuple(json.loads(Path(devices_path).read_text())["categories"])
+
+
+def query_devices(query: str, fallback_categories: list[str]) -> set[str]:
+    devices_file = media_root() / "devices.json"
+    try:
+        categories = _cached_device_categories(str(devices_file), devices_file.stat().st_mtime_ns)
+    except (OSError, ValueError, KeyError):
+        categories = tuple(fallback_categories)
+    matches = []
+    for regex, identity in _compiled_device_patterns(categories):
+        matches.extend((m.start(), m.end(), identity) for m in regex.finditer(query))
     # "Mavic 3" is contained in "Mavic 3 Pro"; comparison questions keep both
     # independent spans. A component marking such as H6MN matches no device alias.
     return {
@@ -77,12 +91,11 @@ def confirmed_asset(guid: str) -> dict | None:
 def asset_file(sha: str) -> tuple[Path, str] | None:
     if not _SHA.fullmatch(sha):
         return None
+    root = media_root() / "blobs"
     for extension, mime in (("jpg", "image/jpeg"), ("png", "image/png"), ("webp", "image/webp")):
-        root = media_root() / "blobs"
         path = (root / f"{sha}.{extension}").resolve()
         if path.is_relative_to(root) and path.is_file():
-            if hashlib.sha256(path.read_bytes()).hexdigest() == sha:
-                return path, mime
+            return path, mime
     return None
 
 

@@ -347,7 +347,7 @@ def test_tampered_evidence_or_endpoints_refuse_retrieval(stores, mutation):
         tx.run(mutation).consume()
     assert not queries.verify(stores.shared, "video:one")["verified"]
     with pytest.raises(ValueError, match="校验失败"):
-        queries.retrieve(stores.shared)
+        queries.retrieve(stores.shared, verify_readback=True)
 
 
 def test_native_binding_and_refresh_are_checked(stores):

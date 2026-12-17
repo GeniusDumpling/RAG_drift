@@ -97,7 +97,9 @@ def verify(store, session, source_id, *, build_id=None):
     )
 
 
-def retrieve(store, session, query="", *, source_id=None, limit=20, offset=0):
+def retrieve(
+    store, session, query="", *, source_id=None, limit=20, offset=0, verify_readback=False
+):
     response = shared.retrieve(
         store,
         query,
@@ -106,24 +108,26 @@ def retrieve(store, session, query="", *, source_id=None, limit=20, offset=0):
         limit=limit,
         offset=offset,
         validate_forum=False,
+        verify_readback=verify_readback,
     )
-    selected = {
-        s["id"]: s["native_build_id"] for item in response["items"] for s in item["sources"]
-    }
-    if source_id or not normalized(query):
-        selected.update(
-            {
-                s["id"]: s["native_build_id"]
-                for s in shared.sources(store, "forum")
-                if s["active_build_id"]
-                and not s["withdrawn"]
-                and (source_id is None or s["id"] == source_id)
-            }
-        )
-    for sid, bid in selected.items():
-        check = verify(store, session, sid)
-        if not check["verified"] or check.get("build_id") != bid:
-            raise ValueError("论坛图谱或当前原文校验失败，拒绝返回过期证据")
+    if verify_readback:
+        selected = {
+            s["id"]: s["native_build_id"] for item in response["items"] for s in item["sources"]
+        }
+        if source_id or not normalized(query):
+            selected.update(
+                {
+                    s["id"]: s["native_build_id"]
+                    for s in shared.sources(store, "forum")
+                    if s["active_build_id"]
+                    and not s["withdrawn"]
+                    and (source_id is None or s["id"] == source_id)
+                }
+            )
+        for sid, bid in selected.items():
+            check = verify(store, session, sid)
+            if not check["verified"] or check.get("build_id") != bid:
+                raise ValueError("论坛图谱或当前原文校验失败，拒绝返回过期证据")
     return response
 
 

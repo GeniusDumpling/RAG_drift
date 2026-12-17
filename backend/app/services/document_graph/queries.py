@@ -10,29 +10,31 @@ from .source import checked_path, load_bundle
 from .storage import fact_id
 
 
-def active_build(store, source_id):
+def active_build(store, source_id, *, strict=True):
     state = store.status(source_id)
     if not state or state["s"].get("withdrawn") or not state.get("b"):
         return None
     build = dict(state["b"])
-    bundle = load_bundle(
-        checked_path(store.artifacts_root, build["bundle_key"]), manual_id=source_id
-    )
-    if build["source_hash"] != bundle["source_hash"]:
+    bundle_root = checked_path(store.artifacts_root, build["bundle_key"])
+    bundle = load_bundle(bundle_root, manual_id=source_id, verify_assets=strict)
+    if build["source_hash"] != bundle.get("source_hash"):
         raise ValueError("有效文档图谱与磁盘来源包不符")
     output = json.loads(build["output_json"])
-    expected = {c["id"] for c in bundle["cases"] if c["source_id"] == source_id}
-    if set(output.get("cases", {})) != expected or build["status"] != "success":
+    if build["status"] != "success":
         raise ValueError("有效构建不完整")
-    for case in bundle["cases"]:
-        if case["source_id"] == source_id:
-            validate_result(
-                bundle,
-                case,
-                output["cases"][case["id"]],
-                build["policy"],
-                root=checked_path(store.artifacts_root, build["bundle_key"]),
-            )
+    if strict:
+        expected = {c["id"] for c in bundle["cases"] if c["source_id"] == source_id}
+        if set(output.get("cases", {})) != expected:
+            raise ValueError("有效构建不完整")
+        for case in bundle["cases"]:
+            if case["source_id"] == source_id:
+                validate_result(
+                    bundle,
+                    case,
+                    output["cases"][case["id"]],
+                    build["policy"],
+                    root=bundle_root,
+                )
     return build, bundle, output
 
 
@@ -273,6 +275,7 @@ def verify(store, source_id, expected_build_id=None):
         latest
         and not latest["s"].get("withdrawn")
         and latest["s"].get("active_build_id") == build["id"]
+        and (latest.get("b") or {}).get("publication_id") == build.get("publication_id")
     )
     if expected_build_id is not None:
         checks["desired_build"] = bool(
@@ -287,7 +290,7 @@ def verify(store, source_id, expected_build_id=None):
     )
 
 
-def retrieve(store, query, *, source_id=None, limit=10):
+def retrieve(store, query, *, source_id=None, limit=10, verify_readback=False):
     if not 1 <= limit <= 100:
         raise ValueError("limit须为1到100")
     sources = (
@@ -303,17 +306,19 @@ def retrieve(store, query, *, source_id=None, limit=10):
     )
     items = []
     for sid in sources:
-        active = active_build(store, sid)
+        active = active_build(store, sid, strict=verify_readback)
         if not active:
             continue
         build, bundle, output = active
-        verified = verify(store, sid)
-        if not verified["verified"]:
-            raise ValueError("图谱文本/图片证据回读不一致，拒绝返回")
-        if verified.get("build_id") != build["id"]:
-            raise ValueError("查询期间有效构建已变化")
+        expected = None
+        if verify_readback:
+            verified = verify(store, sid)
+            if not verified["verified"]:
+                raise ValueError("图谱文本/图片证据回读不一致，拒绝返回")
+            if verified.get("build_id") != build["id"]:
+                raise ValueError("查询期间有效构建已变化")
+            expected = expected_projection(build["id"], bundle, sid, output)
         manual = next(m for m in bundle["manuals"] if m["id"] == sid)
-        expected = expected_projection(build["id"], bundle, sid, output)
         for cid, result in output["cases"].items():
             entities = {e["key"]: e for e in result["entities"]}
             for fact in result["facts"]:
@@ -332,7 +337,7 @@ def retrieve(store, query, *, source_id=None, limit=10):
                 if query.casefold() not in text.casefold():
                     continue
                 fid = fact_id(build["id"], cid, fact)
-                if fid not in expected["facts"]:
+                if expected is not None and fid not in expected["facts"]:
                     raise ValueError("返回事实不属于有效投影")
                 evidence = []
                 for row in fact["source"]:
@@ -376,9 +381,11 @@ def retrieve(store, query, *, source_id=None, limit=10):
                     )
                 )
                 if len(items) >= limit:
-                    _unchanged(store, sid, build["id"])
+                    if verify_readback:
+                        _unchanged(store, sid, build["id"])
                     return dict(items=items, limit=limit)
-        _unchanged(store, sid, build["id"])
+        if verify_readback:
+            _unchanged(store, sid, build["id"])
     return dict(items=items, limit=limit)
 
 
@@ -389,7 +396,7 @@ def _unchanged(store, source_id, build_id):
 
 
 def asset(store, source_id, asset_id):
-    active = active_build(store, source_id)
+    active = active_build(store, source_id, strict=False)
     if not active:
         raise LookupError("来源不可见")
     build, bundle, _ = active

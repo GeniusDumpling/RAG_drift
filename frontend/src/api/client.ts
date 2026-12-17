@@ -55,6 +55,11 @@ export function getDrone(
   return request(brand === 'dji' ? path : buildPath(path, { brand }), { signal });
 }
 
+export function droneDocumentUrl(slug: string, documentId: string, brand: DroneBrand): string {
+  const path = `/drones/${encodeURIComponent(slug)}/documents/${encodeURIComponent(documentId)}`;
+  return API_BASE_URL.replace(/\/+$/, '') + buildPath(path, { brand });
+}
+
 export function getVideoGraphOverview(): Promise<VideoGraphOverview> {
   return request('/video-graph/overview');
 }
@@ -421,4 +426,10 @@ export function listSupplierRelations(
 
 export function listSupplierVerifications(relationId: UUID): Promise<SupplierVerification[]> {
   return request<SupplierVerification[]>(`/supplier/relations/${relationId}/verifications`);
+}
+
+export type FirmwareContent = { entries: { name: string; size: number | null }[] } | { source: string };
+
+export function browseFirmware(path: string, signal: AbortSignal): Promise<FirmwareContent> {
+  return request(buildPath('/firmware', { path }), { signal });
 }

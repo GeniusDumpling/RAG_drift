@@ -18,6 +18,8 @@ import { safeExternalHref } from '../utils/links';
 
 const PAGE_SIZE = 50;
 const EVIDENCE_URL_PATTERN = /https?:\/\/[^\s)\]}）]+/;
+const EVIDENCE_QUOTE_PATTERN = /^\s*[-*+]\s+依据[（(]引用原文[）)][：:]/;
+const EVIDENCE_SOURCE_PATTERN = /^\s*[-*+]\s+来源(?:URL|[（(]网页原始URL[）)])[：:]\s*(\S+)\s*$/;
 
 function verificationConfidenceClass(confidence: string | null): string {
   if (confidence === '明确') return 'verification-confidence-explicit';
@@ -38,18 +40,47 @@ function ExternalLink({ href, children }: { href: string; children: string }) {
 }
 
 function EvidenceText({ text }: { text: string }) {
+  const lines = text.split(/\r?\n/);
+  const quoteLinks = new Map<number, { href: string; quote: string }>();
+  const consumedLines = new Set<number>();
+  let quoteStart: number | undefined;
+
+  for (const [index, line] of lines.entries()) {
+    if (EVIDENCE_QUOTE_PATTERN.test(line)) {
+      quoteStart = index;
+      continue;
+    }
+    const href = safeExternalHref(line.match(EVIDENCE_SOURCE_PATTERN)?.[1]);
+    if (href && quoteStart !== undefined) {
+      quoteLinks.set(quoteStart, { href, quote: lines.slice(quoteStart, index).join('\n') });
+      for (let consumed = quoteStart + 1; consumed <= index; consumed++) {
+        consumedLines.add(consumed);
+      }
+    }
+    if (/^\s*[-*+]\s+/.test(line)) quoteStart = undefined;
+  }
+  const visibleLines = lines.map((line, index) => ({ line, index }))
+    .filter(({ index }) => !consumedLines.has(index));
+
   return (
     <pre className="evidence-pre">
-      {text.split('\n').map((line, index) => {
+      {visibleLines.map(({ line, index }, position) => {
+        const newline = position < visibleLines.length - 1 ? '\n' : '';
+        const linkedQuote = quoteLinks.get(index);
+        if (linkedQuote) return (
+          <Fragment key={index}>
+            <ExternalLink href={linkedQuote.href}>{linkedQuote.quote}</ExternalLink>{newline}
+          </Fragment>
+        );
         const match = line.match(EVIDENCE_URL_PATTERN);
         const href = safeExternalHref(match?.[0]);
-        if (!match || !href || match.index === undefined) return `${line}${index < text.split('\n').length - 1 ? '\n' : ''}`;
+        if (!match || !href || match.index === undefined) return `${line}${newline}`;
         const quote = line.slice(0, match.index).replace(/\s*[（(]\s*$/, '').trimEnd();
         const suffix = line.slice(match.index + match[0].length).replace(/^\s*[）)]/, '');
         return (
           <Fragment key={`${href}-${index}`}>
             <a href={href} rel="noreferrer" target="_blank">{quote || href}</a>
-            {suffix}{index < text.split('\n').length - 1 ? '\n' : ''}
+            {suffix}{newline}
           </Fragment>
         );
       })}
@@ -101,6 +132,14 @@ function VerificationExpansion({
                       {new Date(verification.verify_time).toLocaleString('zh-CN')}
                     </time> : null}
                   </div>
+                  {verification.evidence_urls?.length > 0 &&
+                  verification.evidence_urls.every((url) =>
+                    verification.orig_source_urls?.some(
+                      (original) => original.split('#')[0] === url.split('#')[0],
+                    ),
+                  ) ? (
+                    <p className="muted">此记录仅引用原始供应关系来源，未提供新增来源佐证。</p>
+                  ) : null}
                   <EvidenceMetadata models={verification.drone_models} years={verification.evidence_years} />
                   {verification.evidence_md
                     ? <EvidenceText text={verification.evidence_md} />

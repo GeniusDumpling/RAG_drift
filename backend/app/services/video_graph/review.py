@@ -2,6 +2,7 @@
 
 import re
 from collections import Counter
+from functools import lru_cache
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -276,35 +277,46 @@ def result_hash(extraction: ChunkExtraction) -> str:
     )
 
 
-def identity_tokens(value: str) -> set[str]:
+_IDENTITY_SYNONYMS = (
+    ("大疆创新", "dji "),
+    ("大疆創新", "dji "),
+    ("大疆", "dji "),
+    ("眼镜", "goggles"),
+    ("眼鏡", "goggles"),
+    ("消息", "message"),
+    ("无人机", "drone"),
+    ("無人機", "drone"),
+    ("相机", "camera"),
+    ("相機", "camera"),
+)
+_NUMBER_WORD_MAP = {
+    "one": "1",
+    "two": "2",
+    "three": "3",
+    "four": "4",
+    "five": "5",
+    "six": "6",
+    "seven": "7",
+    "eight": "8",
+    "nine": "9",
+    "ten": "10",
+}
+_NUMBER_WORD_RE = re.compile(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\b")
+_IDENTITY_TOKEN_RE = re.compile(r"[a-z]+|\d+(?:\.\d+)?|[\u3400-\u9fff]")
+
+
+@lru_cache(maxsize=512)
+def _identity_tokens_cached(value: str) -> frozenset[str]:
     value = script_form(value).casefold()
-    for source, target in (
-        ("大疆创新", "dji "),
-        ("大疆創新", "dji "),
-        ("大疆", "dji "),
-        ("眼镜", "goggles"),
-        ("眼鏡", "goggles"),
-        ("消息", "message"),
-        ("无人机", "drone"),
-        ("無人機", "drone"),
-        ("相机", "camera"),
-        ("相機", "camera"),
-    ):
-        value = value.replace(source, target)
-    for word, digit in (
-        ("one", "1"),
-        ("two", "2"),
-        ("three", "3"),
-        ("four", "4"),
-        ("five", "5"),
-        ("six", "6"),
-        ("seven", "7"),
-        ("eight", "8"),
-        ("nine", "9"),
-        ("ten", "10"),
-    ):
-        value = re.sub(rf"\b{word}\b", digit, value)
-    return set(re.findall(r"[a-z]+|\d+(?:\.\d+)?|[\u3400-\u9fff]", value))
+    for source, target in _IDENTITY_SYNONYMS:
+        if source in value:
+            value = value.replace(source, target)
+    value = _NUMBER_WORD_RE.sub(lambda m: _NUMBER_WORD_MAP[m.group(0)], value)
+    return frozenset(_IDENTITY_TOKEN_RE.findall(value))
+
+
+def identity_tokens(value: str) -> set[str]:
+    return set(_identity_tokens_cached(value))
 
 
 def validate_identity_proof(
@@ -337,8 +349,8 @@ def validate_identity_proof(
             vector = model_vector(value)
             if canonical_vector and vector and vector[1] and vector != canonical_vector:
                 raise ValueError("实体规范型号不能丢失或改变原文中的代际和变体")
-    available = identity_tokens(
-        entity.identity_quote + "\n" + material.title[:1000] + "\n" + chunk.text + "\n" + context
+    available = _identity_tokens_cached(entity.identity_quote) | _identity_tokens_cached(
+        material.title[:1000] + "\n" + chunk.text + "\n" + context
     )
     owned_literal = False
     if entity.identity_scope == "video" and entity.entity_type == "component":

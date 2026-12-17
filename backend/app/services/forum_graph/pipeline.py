@@ -251,9 +251,9 @@ def plan(settings, store, engine, *, limit=20, content_ids=None, forums=None, re
 
 async def _locked(lock, fn, *args, **kwargs):
     if lock is None:
-        return fn(*args, **kwargs)
+        return await asyncio.to_thread(fn, *args, **kwargs)
     async with lock:
-        return fn(*args, **kwargs)
+        return await asyncio.to_thread(fn, *args, **kwargs)
 
 
 async def run_topic(
@@ -288,10 +288,11 @@ async def run_topic(
         state = await _locked(write_lock, store.status, material.source_id)
         status = state["b"]["status"]
         if status in {"success", "skipped"}:
-            with Session(engine) as session:
-                check = await _locked(
-                    write_lock, verify, store, session, material.source_id, build_id=bid
-                )
+            def _verify_current():
+                with Session(engine) as session:
+                    return verify(store, session, material.source_id, build_id=bid)
+
+            check = await _locked(write_lock, _verify_current)
             return dict(
                 source_id=material.source_id,
                 build_id=bid,

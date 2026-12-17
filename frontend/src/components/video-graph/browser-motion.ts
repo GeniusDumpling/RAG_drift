@@ -3,7 +3,7 @@ import { browserCaption, browserRelationship, NODE_LABEL_FONT_SIZE, RELATION_LAB
 export type MotionNode = { id: string; x: number; y: number; radius: number; fx?: number | null };
 export type MotionView = { x: number; y: number; k: number };
 type NodeEntry = { node: MotionNode; element: SVGGElement; label: string; enabled: boolean; emphasized: boolean; text?: SVGTextElement | null; pin?: Element | null };
-type EdgeEntry = { source: MotionNode; target: MotionNode; element: SVGGElement; label: string; offset: number; loop: number; emphasized: boolean; showLabel?: boolean; defaultColor?: string; text?: SVGTextElement | null; paths?: NodeListOf<SVGPathElement> };
+type EdgeEntry = { id?: string; source: MotionNode; target: MotionNode; element: SVGGElement; label: string; offset: number; loop: number; emphasized: boolean; showLabel?: boolean; defaultColor?: string; text?: SVGTextElement | null; paths?: NodeListOf<SVGPathElement> };
 const NS = 'http://www.w3.org/2000/svg';
 
 export function readableLabel(radius: number, zoom: number, fontSize: number) {
@@ -28,8 +28,19 @@ export class BrowserMotion {
   private captions = new Map<string, { key: string; lines: string[] }>();
   constructor(public world: SVGGElement) {}
 
-  paint(view: MotionView, geometry: boolean) {
+  setEntries(nodes: NodeEntry[], edges: EdgeEntry[]) {
+    this.nodes = nodes;
+    this.edges = edges;
+    const activeIds = new Set(nodes.map((entry) => entry.node.id));
+    for (const id of this.captions.keys()) {
+      if (!activeIds.has(id)) this.captions.delete(id);
+    }
+  }
+
+  paint(view: MotionView, geometry: boolean, panOnly = false) {
     attr(this.world, 'transform', `translate(${view.x},${view.y}) scale(${view.k})`);
+    // Pure pan (same zoom, no geometry or label/emphasis change) only moves the world group.
+    if (panOnly && !geometry) return;
     for (const entry of this.nodes) {
       const { node, element, label } = entry;
       if (geometry) {

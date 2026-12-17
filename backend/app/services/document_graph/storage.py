@@ -57,6 +57,13 @@ class DocumentGraphStore(Neo4jStore):
                     f"CREATE CONSTRAINT {label.lower()}_id IF NOT EXISTS "
                     f"FOR (n:{label}) REQUIRE n.id IS UNIQUE"
                 ).consume()
+            for name, label, props in (
+                ("dgmanual_active", "DGManual", "n.active_build_id, n.withdrawn"),
+                ("dgbuild_status", "DGBuild", "n.status"),
+            ):
+                session.run(
+                    f"CREATE INDEX {name} IF NOT EXISTS FOR (n:{label}) ON ({props})"
+                ).consume()
 
     @staticmethod
     def lock(tx, source_id):
@@ -180,27 +187,57 @@ class DocumentGraphStore(Neo4jStore):
         )
         return rows[0] if rows else None
 
+    def _validate_for_publish(self, source_id, manual, bundle, output, build):
+        root = checked_path(self.artifacts_root, build["bundle_key"])
+        disk = load_bundle(root, manual_id=source_id)
+        if disk["source_hash"] != bundle["source_hash"]:
+            raise ValueError("发布前来源包已变化")
+        for case in bundle["cases"]:
+            if case["source_id"] == source_id:
+                validate_result(
+                    bundle,
+                    case,
+                    output["cases"][case["id"]],
+                    build["policy"],
+                    root=root,
+                )
+        unified_pub = None
+        if self.unified:
+            from app.services.knowledge_graph.adapters import document_publication
+
+            unified_pub = document_publication(
+                manual,
+                bundle,
+                build["id"],
+                output,
+                build["policy"],
+                root=root,
+            )
+        return unified_pub
+
     def publish(self, source_id, build_id, token, bundle, output):
         manual = next(m for m in bundle["manuals"] if m["id"] == source_id)
         expected = {c["id"] for c in bundle["cases"] if c["source_id"] == source_id}
+        # Pre-validate bundle integrity, disk SHA-256 and unified publication OUTSIDE the
+        # Neo4j write transaction so the DGManual write lock is never held during disk/PDF I/O.
+        pre_validated_key = None
+        unified_pub = None
+        preview_rows = self.read(
+            "MATCH (b:DGBuild {id:$id}) WHERE b.status='running' AND b.token=$token RETURN b",
+            id=build_id,
+            token=token,
+        )
+        if preview_rows:
+            preview = dict(preview_rows[0]["b"])
+            if preview["source_hash"] == bundle["source_hash"] and set(output["cases"]) == expected:
+                unified_pub = self._validate_for_publish(source_id, manual, bundle, output, preview)
+                pre_validated_key = (preview["bundle_key"], preview["policy"])
         with self.transaction() as tx:
             build = self.owned(tx, source_id, build_id, token)
             if build["source_hash"] != bundle["source_hash"] or set(output["cases"]) != expected:
                 raise ValueError("文档来源或构建覆盖范围不一致，拒绝发布")
-            disk = load_bundle(
-                checked_path(self.artifacts_root, build["bundle_key"]), manual_id=source_id
-            )
-            if disk["source_hash"] != bundle["source_hash"]:
-                raise ValueError("发布前来源包已变化")
-            for case in bundle["cases"]:
-                if case["source_id"] == source_id:
-                    validate_result(
-                        bundle,
-                        case,
-                        output["cases"][case["id"]],
-                        build["policy"],
-                        root=checked_path(self.artifacts_root, build["bundle_key"]),
-                    )
+            if pre_validated_key != (build["bundle_key"], build["policy"]):
+                unified_pub = self._validate_for_publish(source_id, manual, bundle, output, build)
             # Failed transactions retain the old active pointer.
             # All projection writes roll back together.
             for page in manual["pages"].values():
@@ -208,25 +245,15 @@ class DocumentGraphStore(Neo4jStore):
             for cid, result in output["cases"].items():
                 self._case(tx, build_id, cid, result, bundle)
             if self.unified:
-                from app.services.knowledge_graph.adapters import document_publication
                 from app.services.knowledge_graph.storage import publish
 
-                publish(
-                    tx,
-                    document_publication(
-                        manual,
-                        bundle,
-                        build_id,
-                        output,
-                        build["policy"],
-                        root=checked_path(self.artifacts_root, build["bundle_key"]),
-                    ),
-                )
+                publish(tx, unified_pub)
             tx.run(
                 "MATCH (s:DGManual {id:$sid}),(b:DGBuild {id:$bid}) "
                 "SET s.active_build_id=$bid,b.status='success',b.output_json=$output,"
-                "b.token=null,b.lease_until=null,b.error=null",
+                "b.token=null,b.lease_until=null,b.error=null,b.publication_id=$publication",
                 sid=source_id,
+                publication=uuid.uuid4().hex,
                 bid=build_id,
                 output=encode(output),
             ).consume()
@@ -245,141 +272,207 @@ class DocumentGraphStore(Neo4jStore):
             asset=page["asset_id"],
             sha=bundle["assets"][page["asset_id"]]["sha256"],
         ).consume()
-        for line in page["lines"]:
+        line_rows = [
+            {
+                "id": stable_hash([build_id, line["id"]]),
+                "source": line["id"],
+                "text": line["text"],
+                "bbox": line["bbox"],
+            }
+            for line in page["lines"]
+        ]
+        if line_rows:
             tx.run(
-                "MATCH (p:DGPage {id:$pid}) MERGE (l:DGLine {id:$id}) "
-                "SET l.source_id=$source,l.text=$text,l.bbox=$bbox MERGE (p)-[:HAS_LINE]->(l)",
+                "MATCH (p:DGPage {id:$pid}) "
+                "UNWIND $rows AS row "
+                "MERGE (l:DGLine {id:row.id}) "
+                "SET l.source_id=row.source,l.text=row.text,l.bbox=row.bbox "
+                "MERGE (p)-[:HAS_LINE]->(l)",
                 pid=pid,
-                id=stable_hash([build_id, line["id"]]),
-                source=line["id"],
-                text=line["text"],
-                bbox=line["bbox"],
+                rows=line_rows,
             ).consume()
-        for region in page["regions"]:
+        region_rows = [
+            {
+                "id": stable_hash([build_id, region["id"]]),
+                "source": region["id"],
+                "bbox": region["bbox"],
+                "asset": region["asset_id"],
+                "sha": bundle["assets"][region["asset_id"]]["sha256"],
+            }
+            for region in page["regions"]
+        ]
+        if region_rows:
             tx.run(
-                "MATCH (p:DGPage {id:$pid}) MERGE (r:DGRegion {id:$id}) "
-                "SET r.source_id=$source,r.bbox=$bbox,r.asset_id=$asset,r.asset_sha256=$sha "
+                "MATCH (p:DGPage {id:$pid}) "
+                "UNWIND $rows AS row "
+                "MERGE (r:DGRegion {id:row.id}) "
+                "SET r.source_id=row.source,r.bbox=row.bbox,r.asset_id=row.asset,"
+                "r.asset_sha256=row.sha "
                 "MERGE (p)-[:HAS_REGION]->(r)",
                 pid=pid,
-                id=stable_hash([build_id, region["id"]]),
-                source=region["id"],
-                bbox=region["bbox"],
-                asset=region["asset_id"],
-                sha=bundle["assets"][region["asset_id"]]["sha256"],
+                rows=region_rows,
             ).consume()
 
     @staticmethod
     def _case(tx, build_id, case_id, result, bundle):
         cid = stable_hash([build_id, case_id])
+        review_hash = result["review"]["result_hash"]
         tx.run(
             "MATCH (b:DGBuild {id:$bid}) MERGE (c:DGCase {id:$id}) SET c.case_id=$case,"
             "c.result_hash=$hash MERGE (b)-[:HAS_CASE]->(c)",
             bid=build_id,
             id=cid,
             case=case_id,
-            hash=result["review"]["result_hash"],
+            hash=review_hash,
         ).consume()
         by_key = {e["key"]: e for e in result["entities"]}
+        entity_rows = []
+        mention_line_rows = []
+        mention_region_rows = []
         for e in result["entities"]:
-            tx.run(
-                "MATCH (c:DGCase {id:$cid}) MERGE (e:VGEntity {id:$id}) "
-                "ON CREATE SET e.name=$name,e.canonical_name=$name,e.entity_type=$kind,e.sco"
-                "pe_key=$scope "
-                "MERGE (c)-[:MENTIONS]->(e)",
-                cid=cid,
-                id=e["id"],
-                name=e["canonical_name"],
-                kind=e["entity_type"],
-                scope=e["scope_key"],
-            ).consume()
             mid = stable_hash([build_id, case_id, e["key"]])
             source = e.get("source", [])
-            tx.run(
-                "MATCH (c:DGCase {id:$cid}),(e:VGEntity {id:$eid}) "
-                "MERGE (m:DGMention {id:$id}) SET m.entity_key=$key,m.source_json=$source,"
-                "m.proposal_json=$proposal,m.review_hash=$review "
-                "MERGE (c)-[:HAS_MENTION]->(m) MERGE (m)-[:REFERS_TO]->(e)",
-                cid=cid,
-                eid=e["id"],
-                id=mid,
-                key=e["key"],
-                source=encode(source),
-                proposal=encode(e.get("proposal")),
-                review=result["review"]["result_hash"],
-            ).consume()
+            entity_rows.append(
+                {
+                    "eid": e["id"],
+                    "name": e["canonical_name"],
+                    "kind": e["entity_type"],
+                    "scope": e["scope_key"],
+                    "mid": mid,
+                    "key": e["key"],
+                    "source": encode(source),
+                    "proposal": encode(e.get("proposal")),
+                    "review": review_hash,
+                }
+            )
             for source_row in source:
                 for line in source_row["text_rows"]:
-                    tx.run(
-                        "MATCH (m:DGMention {id:$id}),(l:DGLine {id:$lid}) "
-                        "MERGE (m)-[:CITES_TEXT]->(l)",
-                        id=mid,
-                        lid=stable_hash([build_id, line["id"]]),
-                    ).consume()
+                    mention_line_rows.append(
+                        {"mid": mid, "lid": stable_hash([build_id, line["id"]])}
+                    )
                 for region in source_row["regions"]:
-                    tx.run(
-                        "MATCH (m:DGMention {id:$id}),(r:DGRegion {id:$rid}) "
-                        "MERGE (m)-[:CITES_IMAGE]->(r)",
-                        id=mid,
-                        rid=stable_hash([build_id, region["id"]]),
-                    ).consume()
+                    mention_region_rows.append(
+                        {"mid": mid, "rid": stable_hash([build_id, region["id"]])}
+                    )
+        if entity_rows:
+            tx.run(
+                "MATCH (c:DGCase {id:$cid}) "
+                "UNWIND $rows AS row "
+                "MERGE (e:VGEntity {id:row.eid}) "
+                "ON CREATE SET e.name=row.name,e.canonical_name=row.name,"
+                "e.entity_type=row.kind,e.scope_key=row.scope "
+                "MERGE (c)-[:MENTIONS]->(e) "
+                "MERGE (m:DGMention {id:row.mid}) "
+                "SET m.entity_key=row.key,m.source_json=row.source,"
+                "m.proposal_json=row.proposal,m.review_hash=row.review "
+                "MERGE (c)-[:HAS_MENTION]->(m) MERGE (m)-[:REFERS_TO]->(e)",
+                cid=cid,
+                rows=entity_rows,
+            ).consume()
+        if mention_line_rows:
+            tx.run(
+                "UNWIND $rows AS row "
+                "MATCH (m:DGMention {id:row.mid}),(l:DGLine {id:row.lid}) "
+                "MERGE (m)-[:CITES_TEXT]->(l)",
+                rows=mention_line_rows,
+            ).consume()
+        if mention_region_rows:
+            tx.run(
+                "UNWIND $rows AS row "
+                "MATCH (m:DGMention {id:row.mid}),(r:DGRegion {id:row.rid}) "
+                "MERGE (m)-[:CITES_IMAGE]->(r)",
+                rows=mention_region_rows,
+            ).consume()
+
+        fact_rows = []
+        fact_object_rows = []
+        evidence_rows = []
+        evidence_line_rows = []
+        evidence_region_rows = []
         for fact in result["facts"]:
             proposal = fact["proposal"]
             fid = fact_id(build_id, case_id, fact)
             oid = by_key[proposal["object"]]["id"] if proposal.get("object") else None
-            tx.run(
-                "MATCH (c:DGCase {id:$cid}),(s:VGEntity {id:$sid}) MERGE (f:DGFact {id:$id}) "
-                "SET f.case_id=$case,f.index=$index,f.predicate=$predicate,f.proposal_json=$"
-                "proposal,"
-                "f.source_json=$source,f.review_hash=$review MERGE (c)-[:HAS_FACT]->(f) "
-                "MERGE (f)-[:SUBJECT]->(s)",
-                cid=cid,
-                sid=by_key[proposal["subject"]]["id"],
-                id=fid,
-                case=case_id,
-                index=fact["index"],
-                predicate=proposal["predicate"],
-                proposal=encode(proposal),
-                source=encode(fact["source"]),
-                review=result["review"]["result_hash"],
-            ).consume()
+            fact_rows.append(
+                {
+                    "id": fid,
+                    "sid": by_key[proposal["subject"]]["id"],
+                    "case": case_id,
+                    "index": fact["index"],
+                    "predicate": proposal["predicate"],
+                    "proposal": encode(proposal),
+                    "source": encode(fact["source"]),
+                    "review": review_hash,
+                }
+            )
             if oid:
-                tx.run(
-                    "MATCH (f:DGFact {id:$id}),(o:VGEntity {id:$oid}) MERGE (f)-[:OBJECT]->(o)",
-                    id=fid,
-                    oid=oid,
-                ).consume()
+                fact_object_rows.append({"fid": fid, "oid": oid})
             for i, evidence in enumerate(fact["source"]):
                 evid = stable_hash([fid, i])
                 pid = stable_hash([build_id, evidence["page_id"]])
-                tx.run(
-                    "MATCH (f:DGFact {id:$fid}),(p:DGPage {id:$pid}) MERGE (ev:DGEvidence {id:$i"
-                    "d}) "
-                    "SET ev.source_json=$source,ev.document_sha256=$sha,ev.manual_version=$version,"
-                    "ev.page=$page,ev.quote=$quote MERGE (ev)-[:SUPPORTS]->(f) "
-                    "MERGE (ev)-[:ON_PAGE]->(p)",
-                    fid=fid,
-                    pid=pid,
-                    id=evid,
-                    source=encode(evidence),
-                    sha=evidence["document_sha256"],
-                    version=evidence["manual_version"],
-                    page=evidence["page"],
-                    quote=evidence["quote"],
-                ).consume()
+                evidence_rows.append(
+                    {
+                        "id": evid,
+                        "fid": fid,
+                        "pid": pid,
+                        "source": encode(evidence),
+                        "sha": evidence["document_sha256"],
+                        "version": evidence["manual_version"],
+                        "page": evidence["page"],
+                        "quote": evidence["quote"],
+                    }
+                )
                 for line in evidence["text_rows"]:
-                    tx.run(
-                        "MATCH (ev:DGEvidence {id:$id}),(l:DGLine {id:$lid}) "
-                        "MERGE (ev)-[:CITES_TEXT]->(l)",
-                        id=evid,
-                        lid=stable_hash([build_id, line["id"]]),
-                    ).consume()
+                    evidence_line_rows.append(
+                        {"evid": evid, "lid": stable_hash([build_id, line["id"]])}
+                    )
                 for region in evidence["regions"]:
-                    tx.run(
-                        "MATCH (ev:DGEvidence {id:$id}),(r:DGRegion {id:$rid}) "
-                        "MERGE (ev)-[:CITES_IMAGE]->(r)",
-                        id=evid,
-                        rid=stable_hash([build_id, region["id"]]),
-                    ).consume()
+                    evidence_region_rows.append(
+                        {"evid": evid, "rid": stable_hash([build_id, region["id"]])}
+                    )
+        if fact_rows:
+            tx.run(
+                "MATCH (c:DGCase {id:$cid}) "
+                "UNWIND $rows AS row "
+                "MATCH (s:VGEntity {id:row.sid}) "
+                "MERGE (f:DGFact {id:row.id}) "
+                "SET f.case_id=row.case,f.index=row.index,f.predicate=row.predicate,"
+                "f.proposal_json=row.proposal,f.source_json=row.source,f.review_hash=row.review "
+                "MERGE (c)-[:HAS_FACT]->(f) MERGE (f)-[:SUBJECT]->(s)",
+                cid=cid,
+                rows=fact_rows,
+            ).consume()
+        if fact_object_rows:
+            tx.run(
+                "UNWIND $rows AS row "
+                "MATCH (f:DGFact {id:row.fid}),(o:VGEntity {id:row.oid}) "
+                "MERGE (f)-[:OBJECT]->(o)",
+                rows=fact_object_rows,
+            ).consume()
+        if evidence_rows:
+            tx.run(
+                "UNWIND $rows AS row "
+                "MATCH (f:DGFact {id:row.fid}),(p:DGPage {id:row.pid}) "
+                "MERGE (ev:DGEvidence {id:row.id}) "
+                "SET ev.source_json=row.source,ev.document_sha256=row.sha,"
+                "ev.manual_version=row.version,ev.page=row.page,ev.quote=row.quote "
+                "MERGE (ev)-[:SUPPORTS]->(f) MERGE (ev)-[:ON_PAGE]->(p)",
+                rows=evidence_rows,
+            ).consume()
+        if evidence_line_rows:
+            tx.run(
+                "UNWIND $rows AS row "
+                "MATCH (ev:DGEvidence {id:row.evid}),(l:DGLine {id:row.lid}) "
+                "MERGE (ev)-[:CITES_TEXT]->(l)",
+                rows=evidence_line_rows,
+            ).consume()
+        if evidence_region_rows:
+            tx.run(
+                "UNWIND $rows AS row "
+                "MATCH (ev:DGEvidence {id:row.evid}),(r:DGRegion {id:row.rid}) "
+                "MERGE (ev)-[:CITES_IMAGE]->(r)",
+                rows=evidence_region_rows,
+            ).consume()
 
     def withdraw(self, source_id, *, restore=False):
         with self.transaction() as tx:

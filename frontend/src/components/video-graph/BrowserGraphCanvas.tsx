@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { forceCenter, forceCollide, forceLink, forceManyBody, forceRadial, forceSimulation, forceX, forceY } from 'd3-force';
 import type { Simulation, SimulationNodeDatum, SimulationLinkDatum } from 'd3-force';
@@ -25,10 +25,9 @@ import './browser-graph.css';
 
 type Node = SimulationNodeDatum & { id: string; x: number; y: number; radius: number; item: VideoGraphNode };
 type View = { x: number; y: number; k: number };
-type Style = { color?: string; scale?: number; caption?: 'name' | 'type' | 'id' | 'none' };
-type Hidden = { nodes: Set<string>; edges: Set<string> };
+type Hidden = { nodes: Set<string>; edges: Set<string>; types: Set<string> };
 
-export function BrowserGraphCanvas(props: GraphCanvasProps) {
+export const BrowserGraphCanvas = memo(function BrowserGraphCanvas(props: GraphCanvasProps) {
   const appearance = props.appearance ?? DEFAULT_GRAPH_APPEARANCE;
   const layoutMode = appearance.layoutMode ?? 'force';
   const activeLens = props.activeLens ?? 'all';
@@ -57,10 +56,13 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
   const [, updateControls] = useState(0);
   const world = useRef<SVGGElement>(null);
   const rulerRef = useRef<HTMLDivElement>(null);
+  const rulerItemsRef = useRef<HTMLElement[]>([]);
   const motion = useRef<BrowserMotion>();
   const toolbar = useRef<HTMLDivElement>(null);
-  const paintRef = useRef<(geometry: boolean) => void>(() => {});
+  const paintRef = useRef<(geometry: boolean, panOnly?: boolean) => void>(() => {});
   const geometryDirty = useRef(false);
+  const labelDirty = useRef(true);
+  const lastPaintedZoom = useRef(Number.NaN);
   const [size, setSize] = useState({ width: 1000, height: 700 });
   const viewRef = useRef<View>({ x: 500, y: 350, k: 1 });
   const view = viewRef.current;
@@ -69,49 +71,73 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
   const [hovered, setHovered] = useState('');
   const [hoveredEdge, setHoveredEdge] = useState('');
   const [menu, setMenu] = useState<{ x: number; y: number; node?: string; edge?: string } | null>(null);
-  const [hidden, setHidden] = useState<Hidden>({ nodes: new Set(), edges: new Set() });
+  const [hidden, setHidden] = useState<Hidden>({ nodes: new Set(), edges: new Set(), types: new Set() });
   const history = useRef<Hidden[]>([]);
-  const [styles, setStyles] = useState<Record<string, Style>>({});
-  const [styleKey, setStyleKey] = useState('');
   const drag = useRef<{ id?: string; x: number; y: number; nodeX?: number; nodeY?: number; moved: boolean; view: View; pointer: number; capture: Element }>();
   const moved = useRef(false);
   const counts = useMemo(() => nodeRelationCounts(props.graph.edges), [props.graph]);
-  const visibleNodes = useMemo(() => props.graph.nodes.filter(n => !hidden.nodes.has(n.id)), [props.graph, hidden]);
+  const visibleNodes = useMemo(() => props.graph.nodes.filter(n => !hidden.nodes.has(n.id) && !hidden.types.has(n.entity_type ?? 'video')), [props.graph, hidden]);
   const edges = useMemo(() => {
     const ids = new Set(visibleNodes.map(n => n.id));
     return props.graph.edges.filter(e => !hidden.edges.has(e.id) && ids.has(e.source) && ids.has(e.target));
   }, [props.graph, hidden, visibleNodes]);
   const curves = useMemo(() => parallelEdgeStyles(edges), [edges]);
   const edgeSemantics = useMemo(() => new Map(edges.map(edge => [edge.id, classifyEdgeSemantics(edge)])), [edges]);
-  const nodeScales = JSON.stringify(Object.entries(styles).filter(([key, value]) => key.startsWith('node:') && value.scale !== undefined).map(([key, value]) => [key, value.scale]));
   const active = hovered || selectedId;
   const pathFocus = props.highlightedPath && props.highlightedPath.nodeIds.size > 0 ? props.highlightedPath : null;
-  const neighbors = new Set([active, ...edges.filter(e => e.source === active || e.target === active).flatMap(e => [e.source, e.target])]);
+  const neighbors = useMemo(() => {
+    const set = new Set<string>();
+    if (!active) return set;
+    set.add(active);
+    for (const edge of edges) {
+      if (edge.source === active) set.add(edge.target);
+      else if (edge.target === active) set.add(edge.source);
+    }
+    return set;
+  }, [active, edges]);
 
   function cancelTransition() {
     if (transitionFrame.current) cancelAnimationFrame(transitionFrame.current);
     transitionFrame.current = 0;
   }
-  function scheduleDraw(geometry = true) {
+  function scheduleDraw(geometry = true, zoomOrLabelChanged = true) {
     geometryDirty.current ||= geometry;
+    labelDirty.current ||= zoomOrLabelChanged;
     if (!frame.current) frame.current = requestAnimationFrame(() => {
       frame.current = 0;
       const dirty = geometryDirty.current; geometryDirty.current = false;
-      paintRef.current(dirty);
+      const needsLabelPass = labelDirty.current; labelDirty.current = false;
+      paintRef.current(dirty, !dirty && !needsLabelPass);
     });
   }
   function setView(next: View | ((value: View) => View)) {
+    const prevK = viewRef.current.k;
     viewRef.current = typeof next === 'function' ? next(viewRef.current) : next;
-    scheduleDraw(false);
+    scheduleDraw(false, viewRef.current.k !== prevK || viewRef.current.k !== lastPaintedZoom.current);
   }
   function computeFitView(points?: Array<{ x: number; y: number; radius: number }>): View {
     const source = points && points.length ? points : nodesRef.current;
     if (!source.length) return viewRef.current;
     const lanePadX = layoutMode === 'layered' ? 90 : 0;
-    const left = Math.min(...source.map(n => n.x - n.radius)) - lanePadX;
-    const right = Math.max(...source.map(n => n.x + n.radius)) + lanePadX;
-    const top = Math.min(...source.map(n => n.y - n.radius - (layoutMode === 'layered' ? 128 : 60)));
-    const bottom = Math.max(...source.map(n => n.y + n.radius)) + (layoutMode === 'layered' ? 40 : 0);
+    const topPad = layoutMode === 'layered' ? 128 : 60;
+    let minLeft = Number.POSITIVE_INFINITY;
+    let maxRight = Number.NEGATIVE_INFINITY;
+    let minTop = Number.POSITIVE_INFINITY;
+    let maxBottom = Number.NEGATIVE_INFINITY;
+    for (const n of source) {
+      const l = n.x - n.radius;
+      const r = n.x + n.radius;
+      const t = n.y - n.radius - topPad;
+      const b = n.y + n.radius;
+      if (l < minLeft) minLeft = l;
+      if (r > maxRight) maxRight = r;
+      if (t < minTop) minTop = t;
+      if (b > maxBottom) maxBottom = b;
+    }
+    const left = minLeft - lanePadX;
+    const right = maxRight + lanePadX;
+    const top = minTop;
+    const bottom = maxBottom + (layoutMode === 'layered' ? 40 : 0);
     const k = Math.min(1.5, (size.width - 110) / Math.max(1, right - left), (size.height - 150) / Math.max(1, bottom - top));
     const safeK = Math.max(0.05, k);
     return { k: safeK, x: size.width / 2 - (left + right) / 2 * safeK, y: size.height / 2 - (top + bottom) / 2 * safeK };
@@ -153,17 +179,31 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
       node.fx = null; node.fy = null; node.vx = 0; node.vy = 0;
     }
 
+    // Pre-index one existing neighbor anchor per new node in O(E) instead of O(N*E).
+    const anchorByNode = new Map<string, Node>();
+    if (previous.size > 0) {
+      for (const edge of props.graph.edges) {
+        if (!anchorByNode.has(edge.source) && !previous.has(edge.source)) {
+          const targetPrev = previous.get(edge.target);
+          if (targetPrev) anchorByNode.set(edge.source, targetPrev);
+        }
+        if (!anchorByNode.has(edge.target) && !previous.has(edge.target)) {
+          const sourcePrev = previous.get(edge.source);
+          if (sourcePrev) anchorByNode.set(edge.target, sourcePrev);
+        }
+      }
+    }
+
     const nodes = visibleNodes.map((item, i): Node => {
       const old = previous.get(item.id);
-      const neighborId = props.graph.edges.find(e => e.source === item.id && previous.has(e.target) || e.target === item.id && previous.has(e.source));
-      const anchor = neighborId ? previous.get(neighborId.source === item.id ? neighborId.target : neighborId.source) : undefined;
+      const anchor = old ? undefined : anchorByNode.get(item.id);
       return {
         ...old,
         id: item.id,
         item,
         x: old?.x ?? (anchor?.x ?? 0) + Math.cos(i * 2.4) * 100,
         y: old?.y ?? (anchor?.y ?? 0) + Math.sin(i * 2.4) * 100,
-        radius: browserNodeRadius(counts.get(item.id) ?? 0, appearance.nodeScale * (styles['node:' + item.entity_type]?.scale ?? 1)),
+        radius: browserNodeRadius(counts.get(item.id) ?? 0, appearance.nodeScale),
       };
     });
 
@@ -182,9 +222,6 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
     layerBoundsRef.current = layoutMode === 'layered' ? layerBounds : new Map();
     ringBoundsRef.current = layoutMode === 'layered' ? ringBounds : new Map();
     for (const node of nodes) {
-      if (modeChanged || lensChanged || contextChanged) {
-        node.fx = null; node.fy = null; node.vx = 0; node.vy = 0;
-      }
       const target = layerTargets.get(node.id);
       if (layoutMode === 'layered' && target && (firstLayout || !previous.has(node.id))) {
         node.x = target.x; node.y = target.y;
@@ -195,6 +232,9 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
     setRadialGuide(nextRadial);
     nodesRef.current = nodes;
     setSceneNodes(nodes);
+    const activeIds = new Set(props.graph.nodes.map(n => n.id));
+    for (const key of nodeCache.current.keys()) if (!activeIds.has(key)) nodeCache.current.delete(key);
+    for (const key of panorama.current.keys()) if (!activeIds.has(key)) panorama.current.delete(key);
     for (const node of nodes) nodeCache.current.set(node.id, node);
 
     simulation.current?.stop();
@@ -264,8 +304,14 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
       // The original panorama defines one frame for every semantic layout.
       // Lens changes preserve this camera, including any subsequent user zoom/pan.
       for (const node of nodes) panorama.current.set(node.id, { x: node.x, y: node.y });
-      const halfWidth = Math.max(700, ...nodes.map(n => Math.abs(n.x) + n.radius + 80));
-      const halfHeight = Math.max(350, ...nodes.map(n => Math.abs(n.y) + n.radius + 80));
+      let halfWidth = 700;
+      let halfHeight = 350;
+      for (const n of nodes) {
+        const w = Math.abs(n.x) + n.radius + 80;
+        const h = Math.abs(n.y) + n.radius + 80;
+        if (w > halfWidth) halfWidth = w;
+        if (h > halfHeight) halfHeight = h;
+      }
       layoutFrame.current = { left: -halfWidth, right: halfWidth, top: -halfHeight, bottom: halfHeight };
       setView(computeFitView([{ x: -halfWidth, y: -halfHeight, radius: 0 }, { x: halfWidth, y: halfHeight, radius: 0 }]));
       sim.alpha(0.08).restart();
@@ -293,7 +339,7 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
     }
     scheduleDraw();
     return () => { sim.stop(); cancelTransition(); cancelAnimationFrame(frame.current); frame.current = 0; };
-  }, [props.graph, hidden, appearance.nodeScale, appearance.repulsion, appearance.linkDistance, layoutMode, activeLens, lensContextMode, nodeScales]);
+  }, [props.graph, hidden, appearance.nodeScale, appearance.repulsion, appearance.linkDistance, layoutMode, activeLens, lensContextMode]);
 
   // Resizing the data panel preserves the observed graph center and scale.
   const previousSize = useRef(size);
@@ -309,8 +355,27 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
   }
   function dismiss(node?: string, edge?: string) {
     history.current.push(hidden);
-    setHidden({ nodes: new Set([...hidden.nodes, ...(node ? [node] : [])]), edges: new Set([...hidden.edges, ...(edge ? [edge] : [])]) });
+    setHidden({ ...hidden, nodes: new Set([...hidden.nodes, ...(node ? [node] : [])]), edges: new Set([...hidden.edges, ...(edge ? [edge] : [])]) });
     if (node === selectedId || edge === props.selectedEdge) select(null);
+    setMenu(null);
+  }
+  function toggleType(type: string) {
+    const types = new Set(hidden.types);
+    if (types.has(type)) {
+      types.delete(type);
+    } else {
+      types.add(type);
+      const nodeIds = new Set(visibleNodes.filter(node => (node.entity_type ?? 'video') === type).map(node => node.id));
+      if (nodeIds.has(selectedId) || edges.some(edge => edge.id === props.selectedEdge && (nodeIds.has(edge.source) || nodeIds.has(edge.target)))) {
+        select(null);
+      }
+      if (nodeIds.has(hovered)) {
+        setHovered('');
+        props.onHover?.(null);
+      }
+    }
+    history.current.push(hidden);
+    setHidden({ ...hidden, types });
     setMenu(null);
   }
   function undo() { const previous = history.current.pop(); if (previous) setHidden(previous); setMenu(null); }
@@ -351,18 +416,18 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
     setMenu({ x: Math.min(size.width - 175, Math.max(0, event.clientX - box.left)),
       y: Math.min(size.height - 230, Math.max(65, event.clientY - box.top)), node, edge });
   }
-  function style(key: string, patch: Style) { setStyles(s => ({ ...s, [key]: { ...s[key], ...patch } })); }
 
-  paintRef.current = (geometry) => {
+  paintRef.current = (geometry, panOnly = false) => {
     const v = viewRef.current;
-    motion.current?.paint(v, geometry);
+    motion.current?.paint(v, geometry, panOnly);
+    if (!panOnly) lastPaintedZoom.current = v.k;
     const selected = byId.get(selectedId);
     if (selected && toolbar.current) {
       toolbar.current.style.left = `${Math.max(8, Math.min(size.width - 285, selected.x * v.k + v.x - 130))}px`;
       toolbar.current.style.top = `${Math.max(78, Math.min(size.height - 70, (selected.y - selected.radius) * v.k + v.y - 42))}px`;
     }
     if (rulerRef.current && bands.length > 0) {
-      const items = Array.from(rulerRef.current.querySelectorAll<HTMLElement>('.browser-ruler-item'));
+      const items = rulerItemsRef.current;
       const screenXs = bands.map(band => band.x * v.k + v.x);
       let minGap = Number.POSITIVE_INFINITY;
       for (let i = 1; i < screenXs.length; i++) minGap = Math.min(minGap, screenXs[i] - screenXs[i - 1]);
@@ -381,48 +446,87 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
   };
 
   useLayoutEffect(() => {
+    rulerItemsRef.current = rulerRef.current
+      ? Array.from(rulerRef.current.querySelectorAll<HTMLElement>('.browser-ruler-item'))
+      : [];
+  }, [layoutMode, bands]);
+
+  const prevTopologyRef = useRef<{ nodes: Node[]; edges: typeof edges } | null>(null);
+  useLayoutEffect(() => {
     if (!world.current) return;
     motion.current ??= new BrowserMotion(world.current);
-    const nodeElements = new Map(Array.from(world.current.querySelectorAll<SVGGElement>('[data-node-id]'), element => [element.dataset.nodeId, element]));
-    const edgeElements = new Map(Array.from(world.current.querySelectorAll<SVGGElement>('[data-edge-id]'), element => [element.dataset.edgeId, element]));
-    motion.current.nodes = nodes.flatMap(node => {
-      const element = nodeElements.get(node.id); if (!element) return [];
-      const config = styles['node:' + node.item.entity_type] ?? {};
-      const label = config.caption === 'none' ? '' : config.caption === 'type' ? ENTITY_LABELS[node.item.entity_type ?? ''] ?? '实体' : config.caption === 'id' ? node.id : node.item.label;
-      const isMatchedNode = !lensMatch || lensMatch.nodeIds.has(node.id);
-      return [{
-        node,
-        element,
-        label,
-        enabled: appearance.showLabels && (!isContextDimmed || isMatchedNode),
-        emphasized: node.id === selectedId || node.id === hovered || Boolean(pathFocus?.nodeIds.has(node.id)),
-      }];
-    });
-    motion.current.edges = edges.flatMap(edge => {
-      const element = edgeElements.get(edge.id), source = byId.get(edge.source), target = byId.get(edge.target);
-      if (!element || !source || !target) return [];
-      const config = styles['edge:' + edge.predicate] ?? {}, curve = curves.get(edge.id);
-      const semantics = edgeSemantics.get(edge.id) ?? classifyEdgeSemantics(edge);
-      const baseLabel = PREDICATE_LABELS[edge.predicate] ?? edge.predicate;
-      const label = config.caption === 'none' ? '' : config.caption === 'id' ? edge.id : config.caption === 'type' ? edge.predicate : formatEdgeCaption(baseLabel, semantics);
-      return [{
-        element,
-        source,
-        target,
-        label,
-        offset: curve?.curveOffset ?? 0,
-        loop: ((curve?.loopDist ?? 35) - 35) / 24,
-        emphasized: edge.id === hoveredEdge || edge.id === props.selectedEdge || Boolean(pathFocus?.edgeIds.has(edge.id)),
-        showLabel: Boolean(appearance.showRelationLabels),
-        defaultColor: semantics.status === 'asserted' ? lensEdgeColor(edge, activeLens) : semantics.strokeColor,
-      }];
-    });
-    paintRef.current(true);
-  });
+    const topologyChanged =
+      prevTopologyRef.current?.nodes !== nodes || prevTopologyRef.current?.edges !== edges;
+    prevTopologyRef.current = { nodes, edges };
+
+    if (topologyChanged) {
+      const nodeElements = new Map(Array.from(world.current.querySelectorAll<SVGGElement>('[data-node-id]'), element => [element.dataset.nodeId, element]));
+      const edgeElements = new Map(Array.from(world.current.querySelectorAll<SVGGElement>('[data-edge-id]'), element => [element.dataset.edgeId, element]));
+      motion.current.setEntries(
+        nodes.flatMap(node => {
+          const element = nodeElements.get(node.id); if (!element) return [];
+          const isMatchedNode = !lensMatch || lensMatch.nodeIds.has(node.id);
+          return [{
+            node,
+            element,
+            label: node.item.label,
+            enabled: appearance.showLabels && (!isContextDimmed || isMatchedNode),
+            emphasized: node.id === selectedId || node.id === hovered || Boolean(pathFocus?.nodeIds.has(node.id)),
+          }];
+        }),
+        edges.flatMap(edge => {
+          const element = edgeElements.get(edge.id), source = byId.get(edge.source), target = byId.get(edge.target);
+          if (!element || !source || !target) return [];
+          const curve = curves.get(edge.id);
+          const semantics = edgeSemantics.get(edge.id) ?? classifyEdgeSemantics(edge);
+          const baseLabel = PREDICATE_LABELS[edge.predicate] ?? edge.predicate;
+          const label = formatEdgeCaption(baseLabel, semantics);
+          return [{
+            id: edge.id,
+            element,
+            source,
+            target,
+            label,
+            offset: curve?.curveOffset ?? 0,
+            loop: ((curve?.loopDist ?? 35) - 35) / 24,
+            emphasized: edge.id === hoveredEdge || edge.id === props.selectedEdge || Boolean(pathFocus?.edgeIds.has(edge.id)),
+            showLabel: Boolean(appearance.showRelationLabels),
+            defaultColor: semantics.status === 'asserted' ? lensEdgeColor(edge, activeLens) : semantics.strokeColor,
+          }];
+        }),
+      );
+      paintRef.current(true);
+    } else {
+      for (const entry of motion.current.nodes) {
+        const isMatchedNode = !lensMatch || lensMatch.nodeIds.has(entry.node.id);
+        entry.enabled = appearance.showLabels && (!isContextDimmed || isMatchedNode);
+        entry.emphasized = entry.node.id === selectedId || entry.node.id === hovered || Boolean(pathFocus?.nodeIds.has(entry.node.id));
+      }
+      for (const entry of motion.current.edges) {
+        const edgeId = entry.id ?? entry.element.dataset.edgeId ?? '';
+        entry.emphasized = edgeId === hoveredEdge || edgeId === props.selectedEdge || Boolean(pathFocus?.edgeIds.has(edgeId));
+        entry.showLabel = Boolean(appearance.showRelationLabels);
+      }
+      paintRef.current(false, false);
+    }
+  }, [
+    nodes, edges, byId, curves, edgeSemantics,
+    appearance.showLabels, appearance.showRelationLabels,
+    activeLens, lensMatch, isContextDimmed,
+    selectedId, hovered, hoveredEdge, props.selectedEdge, pathFocus,
+  ]);
   const selected = byId.get(selectedId);
   const menuNode = menu?.node ? byId.get(menu.node) : null;
-  const types = [...new Set(visibleNodes.map(n => n.entity_type ?? 'video'))];
-  const styleValue = styles[styleKey] ?? {};
+  const { types, visibleTypeCounts } = useMemo(() => {
+    const typeSet = new Set<string>();
+    for (const n of props.graph.nodes) typeSet.add(n.entity_type ?? 'video');
+    const typeCounts = new Map<string, number>();
+    for (const n of visibleNodes) {
+      const key = n.entity_type ?? 'video';
+      typeCounts.set(key, (typeCounts.get(key) ?? 0) + 1);
+    }
+    return { types: [...typeSet], visibleTypeCounts: typeCounts };
+  }, [props.graph.nodes, visibleNodes]);
   const expanded = props.expandedIds?.includes(selectedId);
   function actions(node: Node) {
     return <><button type="button" disabled={!!props.expandingId} onClick={() => void props.onExpand(node.item)}>{props.expandedIds?.includes(node.id) ? '收起邻居' : '展开邻居'}</button>
@@ -431,10 +535,16 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
   }
   return <div className="browser-graph interactive-graph-shell" aria-label="Neo4j 风格二维图谱">
     <div className="browser-top-hud">
-      <div className="browser-overview" aria-label="图谱类型与样式">
+      <div className="browser-overview" aria-label="实体类别筛选">
         <span className="browser-overview-heading">节点 <b>{nodes.length}</b></span>
-        {types.map(type => <button type="button" key={type} aria-label={`设置${ENTITY_LABELS[type] ?? type}节点样式`} onClick={() => setStyleKey(styleKey === 'node:' + type ? '' : 'node:' + type)} style={{ borderColor: styles['node:' + type]?.color ?? ENTITY_COLORS[type] ?? '#a5abb6' }}>
-          <i style={{ background: styles['node:' + type]?.color ?? ENTITY_COLORS[type] ?? '#a5abb6' }} />{ENTITY_LABELS[type] ?? type} <small>{visibleNodes.filter(n => (n.entity_type ?? 'video') === type).length}</small></button>)}
+        {types.map(type => {
+          const color = ENTITY_COLORS[type] ?? '#a5abb6';
+          const label = ENTITY_LABELS[type] ?? type;
+          return <button type="button" key={type} aria-label={label} aria-pressed={!hidden.types.has(type)}
+            onClick={() => toggleType(type)} style={{ borderColor: color }}>
+            <i style={{ background: color }} />{label} <small>{visibleTypeCounts.get(type) ?? 0}</small>
+          </button>;
+        })}
       </div>
       {layoutMode === 'layered' && (bands.length > 0 || radialGuide) ? (
         <div ref={rulerRef} className="browser-stage-ruler" data-mode="compact" aria-label="视角结构标尺">
@@ -460,12 +570,6 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
         </div>
       ) : null}
     </div>
-    {styleKey ? <div className="browser-style-panel" aria-label="类型样式设置"><strong>{styleKey.startsWith('node:') ? '节点样式' : '关系样式'}</strong>
-      <label>颜色<input type="color" value={styleValue.color ?? (styleKey.startsWith('node:') ? ENTITY_COLORS[styleKey.slice(5)] ?? '#a5abb6' : '#8b929b')} onChange={e => style(styleKey, { color: e.target.value })} /></label>
-      <label>{styleKey.startsWith('node:') ? '大小' : '线宽'}<input aria-label="类型尺寸" type="range" min="0.6" max="2" step="0.1" value={styleValue.scale ?? 1} onChange={e => style(styleKey, { scale: Number(e.target.value) })} /></label>
-      <label>显示文字<select value={styleValue.caption ?? 'name'} onChange={e => style(styleKey, { caption: e.target.value as Style['caption'] })}>
-        <option value="name">名称</option><option value="type">类型</option><option value="id">ID</option><option value="none">不显示</option></select></label>
-      <button type="button" onClick={() => setStyleKey('')}>关闭样式设置</button></div> : null}
     <svg ref={svg} className="browser-graph-svg" data-ready="true" data-dimension="2d" data-layout={layoutMode} data-lens={activeLens} data-lens-geometry={schema.geometry} data-context-mode={lensContextMode} aria-label="可拖拽的二维知识图谱" role="group"
       onPointerDown={e => begin(e)} onPointerMove={move} onPointerUp={e => { if (drag.current?.id && drag.current.moved) updateControls(value => value + 1); drag.current?.capture.releasePointerCapture(e.pointerId); drag.current = undefined; }}
       onPointerCancel={() => { drag.current = undefined; }} onClick={() => { if (!moved.current) select(null); }} onContextMenu={e => context(e)}>
@@ -494,14 +598,13 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
         ) : null}
         {edges.map(edge => {
           const a = byId.get(edge.source), b = byId.get(edge.target); if (!a || !b) return null;
-          const config = styles['edge:' + edge.predicate] ?? {};
           const semantics = edgeSemantics.get(edge.id) ?? classifyEdgeSemantics(edge);
           const baseLabel = PREDICATE_LABELS[edge.predicate] ?? edge.predicate;
-          const label = config.caption === 'none' ? '' : config.caption === 'id' ? edge.id : config.caption === 'type' ? edge.predicate : formatEdgeCaption(baseLabel, semantics);
+          const label = formatEdgeCaption(baseLabel, semantics);
           const chosen = props.selectedEdge === edge.id;
           const inPath = Boolean(pathFocus?.edgeIds.has(edge.id));
           const isMatchedEdge = !lensMatch || lensMatch.edgeIds.has(edge.id);
-          const color = chosen ? '#2879bd' : inPath ? '#7b529d' : config.color ?? lensEdgeColor(edge, activeLens);
+          const color = chosen ? '#2879bd' : inPath ? '#7b529d' : lensEdgeColor(edge, activeLens);
           const dimForPath = pathFocus && !inPath && !chosen;
           const dimForContext = isContextDimmed && !isMatchedEdge && !chosen && !inPath;
           const dimForHover = active && !neighbors.has(edge.source) && !neighbors.has(edge.target);
@@ -515,13 +618,12 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
             <title>{`${a.item.label} → ${baseLabel} → ${b.item.label} · ${edge.evidence_count} 条证据 · ${semantics.statusLabel}${semantics.qualifierCount ? ` · 含 ${semantics.qualifierCount} 项条件` : ''}`}</title>
             <path stroke="transparent" strokeWidth="18" fill="none" />
             <path stroke={color} strokeDasharray={semantics.strokeDasharray}
-              strokeWidth={(chosen || inPath ? 3 : evidenceBoost) * appearance.linkScale * (config.scale ?? 1)}
+              strokeWidth={(chosen || inPath ? 3 : evidenceBoost) * appearance.linkScale}
               fill="none" markerEnd={appearance.showArrows ? `url(#${uid}-arrow)` : undefined} />
           </g>;
         })}
         {nodes.map(node => {
-          const config = styles['node:' + node.item.entity_type] ?? {};
-          const color = config.color ?? ENTITY_COLORS[node.item.entity_type ?? 'video'] ?? '#8795aa';
+          const color = ENTITY_COLORS[node.item.entity_type ?? 'video'] ?? '#8795aa';
           const chosen = node.id === selectedId;
           const inPath = Boolean(pathFocus?.nodeIds.has(node.id));
           const isMatchedNode = !lensMatch || lensMatch.nodeIds.has(node.id);
@@ -545,11 +647,11 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
         })}
       </g>
     </svg>
-    {selected && !menu ? <div ref={toolbar} className="browser-node-actions" aria-label={`${selected.item.label}节点操作`} style={{ left: Math.max(8, Math.min(size.width - 285, selected.x * view.k + vOr0(view.x) - 130)), top: Math.max(78, Math.min(size.height - 70, (selected.y - selected.radius) * view.k + view.y - 42)) }}>{actions(selected)}</div> : null}
+    {selected && !menu ? <div ref={toolbar} className="browser-node-actions" aria-label={`${selected.item.label}节点操作`} style={{ left: Math.max(8, Math.min(size.width - 285, selected.x * view.k + view.x - 130)), top: Math.max(78, Math.min(size.height - 70, (selected.y - selected.radius) * view.k + view.y - 42)) }}>{actions(selected)}</div> : null}
     {menu ? <div className="browser-context-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
       {menuNode ? actions(menuNode) : menu.edge ? <button type="button" onClick={() => dismiss(undefined, menu.edge)}>隐藏关系</button> : null}
       <button type="button" disabled={!history.current.length} onClick={undo}>撤销隐藏</button>
-      <button type="button" onClick={() => { history.current.push(hidden); setHidden({ nodes: new Set(), edges: new Set() }); setMenu(null); }}>显示已隐藏元素</button>
+      <button type="button" onClick={() => { history.current.push(hidden); setHidden({ nodes: new Set(), edges: new Set(), types: new Set() }); setMenu(null); }}>显示已隐藏元素</button>
       <button type="button" onClick={() => setMenu(null)}>关闭菜单</button>
     </div> : null}
     {history.current.length ? <div className="browser-graph-tools"><button type="button" onClick={undo}>撤销隐藏</button></div> : null}
@@ -561,6 +663,4 @@ export function BrowserGraphCanvas(props: GraphCanvasProps) {
     {!nodes.length ? <p className="browser-empty">当前元素已隐藏，可撤销隐藏或刷新图谱。</p> : null}
     <span className="sr-only">{expanded ? '选中节点已展开' : ''}</span>
   </div>;
-}
-
-function vOr0(value: number) { return Number.isFinite(value) ? value : 0; }
+});

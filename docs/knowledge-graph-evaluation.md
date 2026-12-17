@@ -86,13 +86,11 @@ Precision = TP/(TP+FP)，Recall = TP/(TP+FN)，F1 = 2TP/(2TP+FP+FN)。
 新实验使用新的输出和缓存路径；报告也放入本地运行目录，避免再产生大量逐轮 docs 文件：
 
 ```bash
-VIDEO_GRAPH_EXTRACTION_EFFORT=none VIDEO_GRAPH_REASONING_EFFORT=none \
 .venv/bin/python scripts/evaluate_entity_gold.py \
   --output data/video_graph_runs/entity-eval-new.json \
   --response-cache data/video_graph_runs/entity-eval-new-responses \
   --report data/video_graph_runs/entity-eval-new.md --workers 2
 
-VIDEO_GRAPH_EXTRACTION_EFFORT=none VIDEO_GRAPH_REASONING_EFFORT=none \
 .venv/bin/python scripts/evaluate_relation_gold.py \
   --output data/video_graph_runs/relation-eval-new.json \
   --response-cache data/video_graph_runs/relation-eval-new-responses \

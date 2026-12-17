@@ -97,13 +97,11 @@ def policy_id() -> str:
     return hashlib.sha256(payload).hexdigest()[:12]
 
 
-def extraction_version(
-    base: str, model: str, effort: str = "none", extraction_effort: str = "none"
-) -> str:
+def extraction_version(base: str, model: str) -> str:
     if not is_quality_version(base):
         raise ValueError("抽取版本须为 video-graph-v2 或更高版本，可追加规则修订后缀")
     version = f"{base}:{model}"
-    version += f":{policy_id()}-{extraction_effort}-{effort}"
+    version += f":{policy_id()}-provider-default"
     if len(version) > 160:
         raise ValueError("抽取版本和模型名称合计不能超过 160 个字符")
     return version

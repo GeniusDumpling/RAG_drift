@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Sequence
+from functools import lru_cache
 
 _VARIANTS = "pro|cine|classic|enterprise|advanced|plus|max|ultra|mini|air|rtk"
 _MODEL_RE = re.compile(
@@ -40,6 +41,7 @@ def lexical_terms(keyword_terms: Sequence[str], raw_query: str) -> list[str]:
     return list(dict.fromkeys(t for t in normalized if t and t not in _STOP_WORDS))
 
 
+@lru_cache(maxsize=512)
 def term_pattern(term: str) -> str:
     # ASCII word boundaries also work next to Chinese text. PostgreSQL and Python
     # both understand this pattern, so SQL preselection cannot disagree with scoring.
@@ -49,8 +51,13 @@ def term_pattern(term: str) -> str:
     return body
 
 
+@lru_cache(maxsize=512)
+def _compiled_term_pattern(term: str) -> re.Pattern[str]:
+    return re.compile(term_pattern(term), re.IGNORECASE)
+
+
 def matches_term(text: str | None, term: str) -> bool:
-    return bool(text and re.search(term_pattern(term), text, re.IGNORECASE))
+    return bool(text and _compiled_term_pattern(term).search(text))
 
 
 def term_weights(terms: Sequence[str]) -> list[float]:

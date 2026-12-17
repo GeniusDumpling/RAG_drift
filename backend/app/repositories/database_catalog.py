@@ -1,18 +1,20 @@
 """Explicit database allowlist and bounded, read-only connections for the admin UI."""
 
+import inspect
+import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Annotated
 
-from fastapi import Depends, HTTPException
+from fastapi import HTTPException, Request
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
 
 from app.api.deps import get_session
 from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -55,7 +57,9 @@ def get_target(database: str) -> DatabaseTarget:
 def readonly_factory(url: str) -> async_sessionmaker[AsyncSession]:
     engine = create_async_engine(
         url,
-        poolclass=NullPool,
+        pool_pre_ping=True,
+        pool_size=4,
+        max_overflow=4,
         connect_args={
             "connect_timeout": 5,
             "options": (
@@ -68,11 +72,21 @@ def readonly_factory(url: str) -> async_sessionmaker[AsyncSession]:
 
 
 async def get_browser_session(
-    session: Annotated[AsyncSession, Depends(get_session)], database: str = "primary"
+    request: Request, database: str = "primary"
 ) -> AsyncIterator[AsyncSession]:
     target = get_target(database)
     if database == "primary":
-        yield session
+        dep = request.app.dependency_overrides.get(get_session, get_session)
+        result = dep()
+        if inspect.isasyncgen(result):
+            try:
+                yield await anext(result)
+            finally:
+                await result.aclose()
+        elif inspect.isawaitable(result):
+            yield await result
+        else:
+            yield result
     else:
         async with readonly_factory(target.url)() as scoped:
             yield scoped
@@ -90,4 +104,5 @@ async def checked_execute(session: AsyncSession, statement: str, params: dict | 
     try:
         return await session.execute(text(statement), params or {})
     except SQLAlchemyError as exc:
+        logger.warning("Scoped database query failed: %s", type(exc).__name__)
         raise HTTPException(503, "数据库暂不可用，请稍后刷新。") from exc

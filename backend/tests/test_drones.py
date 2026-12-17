@@ -64,6 +64,29 @@ def test_catalog_and_detail_read_local_index_without_database(catalog_root: Path
     assert client.get("/drones/unknown").status_code == 404
 
 
+def test_model_documents_are_served_inline_with_range_support(catalog_root: Path) -> None:
+    model = catalog_root / "mavic-4-pro"
+    pdf = b"%PDF-1.7\n"
+    (model / "用户手册_aabbccddeeff.PDF").write_bytes(pdf)
+    (catalog_root / "unrelated.pdf").write_bytes(pdf)
+    (model / "链接.pdf").symlink_to(catalog_root / "unrelated.pdf")
+    client = client_for(catalog_root)
+
+    documents = client.get("/drones/mavic-4-pro").json()["documents"]
+    assert [document["title"] for document in documents] == ["用户手册"]
+    url = f"/drones/mavic-4-pro/documents/{documents[0]['id']}"
+    response = client.get(url)
+    assert response.content == pdf
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-disposition"].startswith("inline;")
+
+    partial = client.get(url, headers={"Range": "bytes=0-3"})
+    assert partial.status_code == 206
+    assert partial.content == b"%PDF"
+    assert client.get(url.replace("mavic-4-pro", "unknown")).status_code == 404
+    assert client.get("/drones/mavic-4-pro/documents/unrelated.pdf").status_code == 404
+
+
 def test_parser_keeps_variant_groups_and_legacy_table_values() -> None:
     groups = parse_parameter_groups(
         "<script>alert('unsafe')</script><h2>技术参数</h2><h3>M200</h3><h2>飞行器</h2>"

@@ -131,6 +131,20 @@ def validate_fact(bundle, case, fact, keys, measurements=None, sections=None):
     return rows
 
 
+def _global_identity(name, kind):
+    return entity_identity(
+        ExtractedEntity(
+            key="source",
+            surface_text=name,
+            entity_type=kind,
+            canonical_name=name,
+            identity_scope="global",
+            identity_quote=name,
+        ),
+        None,
+    )
+
+
 def entity_record(manual, entity=None):
     if entity is None:
         name, kind, scope = manual["model"], "product", "v2:global"
@@ -142,18 +156,29 @@ def entity_record(manual, entity=None):
             else "v2:global"
         )
     if scope == "v2:global":
-        identity = entity_identity(
-            ExtractedEntity(
-                key="source",
-                surface_text=name,
-                entity_type=kind,
-                canonical_name=name,
-                identity_scope="global",
-                identity_quote=name,
-            ),
-            None,
-        )
-        eid, canonical = str(identity.id), identity.name
+        if entity is not None:
+            identity = _global_identity(name, kind)
+            eid, canonical = str(identity.id), identity.name
+        else:
+            try:
+                identity = _global_identity(name, kind)
+                eid, canonical = str(identity.id), identity.name
+            except ValueError:
+                brand = (manual.get("brand") or "").strip()
+                identity = None
+                if brand and normalized(brand) not in normalized(name):
+                    try:
+                        identity = _global_identity(f"{brand} {name}", kind)
+                    except ValueError:
+                        identity = None
+                if identity is not None:
+                    eid, canonical = str(identity.id), identity.name
+                else:
+                    scope = f"v2:product:{manual['model']}"
+                    canonical = name
+                    eid = str(
+                        uuid.uuid5(ENTITY_NAMESPACE, f"{scope}:{kind}:{normalized_name(name)}")
+                    )
     else:
         canonical = f"{manual['model']} {name}"
         eid = str(uuid.uuid5(ENTITY_NAMESPACE, f"{scope}:{kind}:{normalized_name(name)}"))

@@ -34,6 +34,30 @@ function setup(override?: (url: URL) => Promise<Response> | undefined) {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('SupplierPage brand scope', () => {
+  it('links each verification quote to its source without a separate URL row', async () => {
+    setup((url) => url.pathname.endsWith('/Parrot/verifications') ? Promise.resolve(json([{
+      id: 'parrot-verification',
+      verdict: '确认',
+      evidence_md: [
+        '- 依据（引用原文）：ANAFI USA 使用 Ambarella 芯片。',
+        '原文第二行。',
+        '- 来源URL：https://example.test/parrot',
+        '- 依据（引用原文）：芯片用于影像处理。',
+        '- 来源URL：https://example.test/ambarella',
+      ].join('\n'),
+    }])) : undefined);
+    await screen.findByRole('option', { name: 'Parrot（6）' });
+    fireEvent.change(screen.getByLabelText('品牌选择'), { target: { value: 'Parrot' } });
+    fireEvent.click(await screen.findByRole('button', { name: '展开Ambarella的验证记录' }));
+
+    const quote = await screen.findByRole('link', { name: /ANAFI USA 使用 Ambarella 芯片。/ });
+    expect(quote).toHaveTextContent('原文第二行。');
+    expect(quote).toHaveAttribute('href', 'https://example.test/parrot');
+    expect(quote).toHaveAttribute('target', '_blank');
+    expect(screen.getByRole('link', { name: /芯片用于影像处理/ })).toHaveAttribute('href', 'https://example.test/ambarella');
+    expect(screen.queryByText(/来源URL|https:\/\/example.test/)).not.toBeInTheDocument();
+  });
+
   it('resets search, pagination and expanded evidence on a brand change', async () => {
     let resolveEvidence!: (r: Response) => void;
     const pendingEvidence = new Promise<Response>((resolve) => { resolveEvidence = resolve; });

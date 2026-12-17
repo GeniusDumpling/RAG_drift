@@ -3,7 +3,9 @@
 import asyncio
 import base64
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
 import httpx
 
@@ -11,6 +13,25 @@ from app.services.video_graph.identity import stable_hash
 from app.services.video_graph.usage import TokenUsage
 
 from .source import checked_path, read_json, save_json, sha256
+
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+_LOOP_ASYNC_CLIENTS: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
+    WeakKeyDictionary()
+)
+
+
+@asynccontextmanager
+async def _pooled_async_client():
+    if httpx.AsyncClient is not _REAL_ASYNC_CLIENT:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=15)) as client:
+            yield client
+        return
+    loop = asyncio.get_running_loop()
+    client = _LOOP_ASYNC_CLIENTS.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=httpx.Timeout(180, connect=15))
+        _LOOP_ASYNC_CLIENTS[loop] = client
+    yield client
 
 
 def parse_json_object(raw):
@@ -57,21 +78,24 @@ class VisionClient:
         self.usage = TokenUsage()
         self.trace = []
         self.endpoint_hash = stable_hash([settings.vlm_base_url.rstrip("/"), settings.vlm_api_key])
+        self._text_client = None
 
     async def request_text(self, system, payload, *, root, stage):
         """Native text extraction uses the configured text model; vision reviews layout."""
-        from types import SimpleNamespace
+        if self._text_client is None:
+            from types import SimpleNamespace
 
-        text_settings = SimpleNamespace(
-            vlm_base_url=self.settings.base_url,
-            vlm_api_key=self.settings.llm_api_key,
-            vlm_model=self.settings.llm_model,
-        )
-        client = VisionClient(
-            text_settings, self.cache, cache_only=self.cache_only, heartbeat=self.heartbeat
-        )
-        client.usage, client.trace = self.usage, self.trace
-        return await client.request(system, payload, [], root=root, stage=stage)
+            text_settings = SimpleNamespace(
+                vlm_base_url=self.settings.base_url,
+                vlm_api_key=self.settings.llm_api_key,
+                vlm_model=self.settings.llm_model,
+            )
+            self._text_client = VisionClient(
+                text_settings, self.cache, cache_only=self.cache_only, heartbeat=self.heartbeat
+            )
+        self._text_client.usage, self._text_client.trace = self.usage, self.trace
+        self._text_client.heartbeat = self.heartbeat
+        return await self._text_client.request(system, payload, [], root=root, stage=stage)
 
     async def request(self, system, payload, images, *, root, stage):
         from tools.drone_documents.rate_limit import ModelPacer, estimate_chat_tokens
@@ -110,9 +134,6 @@ class VisionClient:
             body.pop("response_format", None)
         if stage.endswith("observation"):
             body["frequency_penalty"] = 0.4
-        if self.model.lower().startswith("deepseek"):
-            body["thinking"] = {"type": "disabled"}
-            body["reasoning_effort"] = "none"
         key = stable_hash([self.endpoint_hash, body])
         path = self.cache / (key + ".json")
         if path.exists():
@@ -139,7 +160,7 @@ class VisionClient:
         if not self.settings.vlm_api_key:
             raise ValueError("多模态图谱需要 VLM_API_KEY")
         pacer = ModelPacer(self.model)
-        async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=15)) as client:
+        async with _pooled_async_client() as client:
             for attempt in range(2):
                 if self.heartbeat:
                     self.heartbeat()

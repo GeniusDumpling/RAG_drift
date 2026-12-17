@@ -4,7 +4,9 @@
 # ruff: noqa: E501
 
 from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -13,13 +15,14 @@ from app.services.video_graph.identity import stable_hash
 from .grounding import (
     entity_record,
     input_hash,
+    normalized,
     result_hash,
     validate_entity,
     validate_fact,
     validate_result,
 )
 from .layout import procedure_layout
-from .schema import Proposal
+from .schema import Entity, Fact, Proposal
 from .source import case_source
 from .symbols import led_measurements
 
@@ -86,12 +89,16 @@ async def read_part_labels(client, images, root):
                 isinstance(labels, list)
                 and len(labels) <= 40
                 and all(
-                    (type(x) is int and 0 < x < 1000) or (isinstance(x, str) and x.isdigit())
+                    (type(x) is int and 0 <= x < 1000)
+                    or (isinstance(x, str) and x.strip().isdigit())
                     for x in labels
                 )
             ):
                 observations.append(
-                    dict(image=label, visible_labels=list(dict.fromkeys(str(x) for x in labels)))
+                    dict(
+                        image=label,
+                        visible_labels=list(dict.fromkeys(str(x).strip() for x in labels)),
+                    )
                 )
                 break
             if attempt:
@@ -111,15 +118,20 @@ has_parameter检查参数名/原文值/单位/对象/测试条件；instruction�
 部件编号绑定由原文“编号→名称”清单和图中相同编号共同证明，native_markers是程序定位的原生PDF数字，优先于图片描述的猜测；不要求从部件外观重新猜名称。部件视觉定位必须包含部件本体及编号指向，不能只引用名称清单或图注。灯态/编号/箭头候选仍须由实际引用区域的可见信息支持，不能用原文或其他图片挽救错误配图。"""
 
 
-def policy_id(settings=None):
+@lru_cache(maxsize=1)
+def _policy_code_hash() -> str:
     here = Path(__file__).parent
     shared = here.parent / "knowledge_graph"
-    code = stable_hash(
+    return stable_hash(
         {
             "document": {p.name: p.read_text() for p in sorted(here.glob("*.py"))},
             "shared": {p.name: p.read_text() for p in sorted(shared.glob("*.py"))},
         }
     )[:16]
+
+
+def policy_id(settings=None):
+    code = _policy_code_hash()
     if settings is None or not hasattr(settings, "llm_model"):
         return code
     profile = [
@@ -260,7 +272,7 @@ def checked_decisions(raw, expected, identity, verdict):
     return result
 
 
-async def review(bundle, case, proposal, client, root):
+async def review(bundle, case, proposal, client, root, *, pre_rejected=None):
     payload, images = review_payload(bundle, case, proposal)
     if images:
         if case["kind"] == "parts":
@@ -323,7 +335,7 @@ async def review(bundle, case, proposal, client, root):
     if images:
         raw["visual_observations"] = observations["observations"]
     manual, _ = case_source(bundle, case)
-    entities, facts, rejected = [entity_record(manual)], [], []
+    entities, facts, rejected = [entity_record(manual)], [], list(pre_rejected or [])
     keys = {"e0"}
     for entity in proposal.entities:
         try:
@@ -356,6 +368,163 @@ async def review(bundle, case, proposal, client, root):
         decisions_hash=stable_hash(raw),
     )
     return validate_result(bundle, case, result, policy, root=root)
+
+
+_MODEL_GENERIC_SUFFIXES = ("无人飞机", "无人机", "飞行器", "aircraft", "drone")
+
+
+def _strip_model_affixes(text: str, brand: str = "") -> str:
+    value = normalized(text)
+    prefixes = sorted(
+        {p for p in (normalized(brand), "大疆创新", "大疆", "dji") if p},
+        key=len,
+        reverse=True,
+    )
+    for prefix in prefixes:
+        if value.startswith(prefix):
+            value = value[len(prefix) :]
+            break
+    for suffix in _MODEL_GENERIC_SUFFIXES:
+        if value.endswith(suffix):
+            value = value[: -len(suffix)]
+            break
+    return value
+
+
+def _is_same_model_alias(surface_text: str, manual: dict) -> bool:
+    model_name = manual.get("model") or ""
+    if normalized(surface_text) == normalized(model_name):
+        return True
+    brand = manual.get("brand") or ""
+    stripped_surface = _strip_model_affixes(surface_text, brand)
+    stripped_model = _strip_model_affixes(model_name, brand)
+    return bool(stripped_surface and stripped_model and stripped_surface == stripped_model)
+
+
+def salvage_proposal(raw: Any, manual: dict) -> tuple[Proposal, list[dict]]:
+    """Salvage valid entities/facts when final retry still fails Proposal validation."""
+    if (
+        not isinstance(raw, dict)
+        or not isinstance(raw.get("entities", []), list)
+        or not isinstance(raw.get("facts", []), list)
+    ):
+        raise ValueError("模型输出格式无法解析")
+    data = deepcopy(raw)
+    if data.get("type") == "json_object":
+        data.pop("type")
+    raw_entities = list(data.get("entities", []))
+    raw_facts = list(data.get("facts", []))
+    pre_rejected: list[dict] = []
+
+    e0_indices = [
+        i
+        for i, item in enumerate(raw_entities)
+        if isinstance(item, dict) and item.get("key") == "e0"
+    ]
+    if len(e0_indices) == 1:
+        e0_idx = e0_indices[0]
+        e0_item = raw_entities[e0_idx]
+        if (
+            e0_item.get("entity_type") == "product"
+            and isinstance(e0_item.get("surface_text"), str)
+            and _is_same_model_alias(e0_item["surface_text"], manual)
+        ):
+            raw_entities.pop(e0_idx)
+        else:
+            used_keys = {"e0"} | {
+                item.get("key")
+                for item in raw_entities
+                if isinstance(item, dict) and isinstance(item.get("key"), str)
+            }
+            num = len(raw_entities) + 1
+            while f"e{num}" in used_keys:
+                num += 1
+            new_key = f"e{num}"
+            e0_item["key"] = new_key
+            for fact in raw_facts:
+                if not isinstance(fact, dict):
+                    continue
+                if fact.get("subject") == "e0":
+                    fact["subject"] = new_key
+                if fact.get("object") == "e0":
+                    fact["object"] = new_key
+    elif len(e0_indices) > 1:
+        for idx in reversed(e0_indices):
+            raw_entities.pop(idx)
+            pre_rejected.append(
+                dict(kind="entity", key="e0", reason="schema: 存在多个e0实体")
+            )
+
+    valid_entities: list[Entity] = []
+    seen_keys: set[str] = set()
+    for idx, item in enumerate(raw_entities):
+        if not isinstance(item, dict):
+            pre_rejected.append(
+                dict(kind="entity", key=f"raw:{idx}", reason="schema: 实体条目不是JSON对象")
+            )
+            continue
+        raw_key = str(item.get("key") or f"raw:{idx}")
+        try:
+            entity = Entity.model_validate(item)
+        except ValidationError as exc:
+            pre_rejected.append(dict(kind="entity", key=raw_key, reason=f"schema: {exc}"))
+            continue
+        if entity.key == "e0" or entity.key in seen_keys:
+            pre_rejected.append(
+                dict(kind="entity", key=entity.key, reason="schema: 实体key重复或占用e0")
+            )
+            continue
+        if len(valid_entities) >= 40:
+            pre_rejected.append(
+                dict(kind="entity", key=entity.key, reason="schema: 实体数量超过40上限")
+            )
+            continue
+        seen_keys.add(entity.key)
+        valid_entities.append(entity)
+
+    valid_entity_keys = {"e0"} | seen_keys
+    valid_facts: list[Fact] = []
+    for idx, item in enumerate(raw_facts):
+        if not isinstance(item, dict):
+            pre_rejected.append(
+                dict(kind="fact", key=f"raw:{idx}", reason="schema: 事实条目不是JSON对象")
+            )
+            continue
+        qualifiers = item.get("qualifiers")
+        conflict = False
+        if isinstance(qualifiers, dict):
+            for key in ("led_pattern", "operating_state"):
+                if key in qualifiers:
+                    value = qualifiers.pop(key)
+                    if key in item and item[key] != value:
+                        conflict = True
+                        break
+                    item[key] = value
+        if conflict:
+            pre_rejected.append(
+                dict(kind="fact", key=f"raw:{idx}", reason="schema: 灯态字段在两个位置冲突")
+            )
+            continue
+        try:
+            fact = Fact.model_validate(item)
+        except ValidationError as exc:
+            pre_rejected.append(dict(kind="fact", key=f"raw:{idx}", reason=f"schema: {exc}"))
+            continue
+        if fact.subject not in valid_entity_keys or (
+            fact.object is not None and fact.object not in valid_entity_keys
+        ):
+            pre_rejected.append(
+                dict(kind="fact", key=f"raw:{idx}", reason="schema: 事实引用了无效或已被剔除的实体")
+            )
+            continue
+        if len(valid_facts) >= 60:
+            pre_rejected.append(
+                dict(kind="fact", key=f"raw:{idx}", reason="schema: 事实数量超过60上限")
+            )
+            continue
+        valid_facts.append(fact)
+
+    return Proposal(entities=valid_entities, facts=valid_facts), pre_rejected
 
 
 def parse_proposal(raw, manual):
@@ -422,6 +591,7 @@ async def extract(bundle, case, client, root):
         if not isinstance(observation.get("observations"), list):
             raise ValueError("视觉观察格式不完整")
         payload["unverified_visual_observations"] = observation["observations"]
+    pre_rejected: list[dict] = []
     for attempt in range(2):
         system = EXTRACT_SYSTEM + "\n" + KIND_INSTRUCTIONS[case["kind"]]
         raw = await client.request_text(system, payload, root=root, stage="text_extraction")
@@ -434,10 +604,11 @@ async def extract(bundle, case, client, root):
             break
         except (ValidationError, ValueError) as exc:
             if attempt:
-                raise
+                proposal, pre_rejected = salvage_proposal(raw, manual)
+                break
             if isinstance(exc, ValidationError):
                 errors = [dict(field=e["loc"], error=e["msg"]) for e in exc.errors()][:15]
             else:
                 errors = str(exc)
             payload = {**payload, "format_correction": errors}
-    return await review(bundle, case, proposal, client, root)
+    return await review(bundle, case, proposal, client, root, pre_rejected=pre_rejected)

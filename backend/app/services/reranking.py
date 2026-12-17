@@ -1,10 +1,13 @@
 """Optional query/document reranking, retaining every candidate or falling back atomically."""
 
 import asyncio
+import logging
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from math import isfinite
 from time import perf_counter
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import httpx
 from sqlalchemy import select
@@ -14,6 +17,32 @@ from app.core.config import Settings
 from app.models.content import ContentChunk
 from app.schemas.search import EvidenceObject
 from app.services.graph_evidence_text import graph_evidence_text
+
+logger = logging.getLogger(__name__)
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+_LOOP_CLIENTS: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = WeakKeyDictionary()
+
+
+@asynccontextmanager
+async def _shared_async_client(timeout: float):
+    if httpx.AsyncClient is not _REAL_ASYNC_CLIENT:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            yield client
+        return
+    loop = asyncio.get_running_loop()
+    client = _LOOP_CLIENTS.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=timeout)
+        _LOOP_CLIENTS[loop] = client
+    yield client
+
+
+async def close_shared_rerank_clients() -> None:
+    clients = list(_LOOP_CLIENTS.values())
+    _LOOP_CLIENTS.clear()
+    for client in clients:
+        if not client.is_closed:
+            await client.aclose()
 
 
 @dataclass(frozen=True)
@@ -93,8 +122,8 @@ class SiliconFlowReranker:
                 if self.client is not None:
                     payload = await request(self.client)
                 else:
-                    async with httpx.AsyncClient(
-                        timeout=self.settings.reranker_timeout_seconds
+                    async with _shared_async_client(
+                        self.settings.reranker_timeout_seconds
                     ) as client:
                         payload = await request(client)
             items = payload["results"]
@@ -133,29 +162,41 @@ class SiliconFlowReranker:
             return RerankResult(reranked, trace)
         except httpx.HTTPStatusError as exc:
             trace["reason"] = f"http_{exc.response.status_code}"
+            logger.warning("Reranker HTTP error: status=%s", exc.response.status_code)
         except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError) as exc:
             # Do not log exception messages, response bodies, keys, or document contents.
             trace["reason"] = type(exc).__name__
+            logger.warning("Reranker fallback: %s", type(exc).__name__)
         return result()
 
 
 async def rerank_evidence(
-    session: AsyncSession, query: str, evidence: list[EvidenceObject], settings: Settings
+    session: AsyncSession,
+    query: str,
+    evidence: list[EvidenceObject],
+    settings: Settings,
+    *,
+    chunk_texts: dict[str, str] | None = None,
 ) -> RerankResult:
-    texts = {}
+    texts: dict[str, str] = {}
     if settings.reranker_provider != "none" and evidence:
-        chunks = (
-            await session.scalars(
-                select(ContentChunk).where(
-                    ContentChunk.id.in_([item.chunk_id for item in evidence]),
-                    ContentChunk.embed_status != "obsolete",
+        if chunk_texts:
+            for item in evidence:
+                key = str(item.chunk_id)
+                if key in chunk_texts:
+                    texts[key] = chunk_texts[key]
+        missing_ids = [item.chunk_id for item in evidence if str(item.chunk_id) not in texts]
+        if missing_ids:
+            chunks = (
+                await session.scalars(
+                    select(ContentChunk).where(
+                        ContentChunk.id.in_(missing_ids),
+                        ContentChunk.embed_status != "obsolete",
+                    )
                 )
-            )
-        ).all()
-        expected = {item.chunk_id: item.content_item_id for item in evidence}
-        texts = {
-            str(chunk.id): chunk.display_text
-            for chunk in chunks
-            if expected[chunk.id] == chunk.content_item_id
-        }
+            ).all()
+            expected = {item.chunk_id: item.content_item_id for item in evidence}
+            for chunk in chunks:
+                if expected.get(chunk.id) == chunk.content_item_id:
+                    texts[str(chunk.id)] = chunk.display_text
     return await SiliconFlowReranker(settings).rerank(query, evidence, texts)

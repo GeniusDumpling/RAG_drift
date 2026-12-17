@@ -33,5 +33,11 @@ class DroneParameterGroup(BaseModel):
     parameters: list[DroneParameter]
 
 
+class DroneDocument(BaseModel):
+    id: str
+    title: str
+
+
 class DroneDetail(DroneSummary):
     groups: list[DroneParameterGroup]
+    documents: list[DroneDocument]

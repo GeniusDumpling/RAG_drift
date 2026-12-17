@@ -11,17 +11,20 @@ export function SourcesPage() {
   const [message, setMessage] = useState('');
   const [token, setToken] = useState('');
   const [loading, setLoading] = useState(true);
-  const [pending, setPending] = useState<string[]>([]);
-  const pendingRef = useRef(new Set<string>());
+  const [pending, setPending] = useState<Set<string>>(() => new Set());
+  const inFlightRef = useRef(false);
   const alive = useRef(false);
 
   async function refresh() {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const response = await listScheduledTasks();
       if (alive.current) { setTasks(response.items); setError(''); }
     } catch (reason) {
       if (alive.current) setError(formatErrorMessage('无法加载定时采集任务', reason));
     } finally {
+      inFlightRef.current = false;
       if (alive.current) setLoading(false);
     }
   }
@@ -29,14 +32,15 @@ export function SourcesPage() {
   useEffect(() => {
     alive.current = true;
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 10000);
+    const timer = window.setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) void refresh();
+    }, 10000);
     return () => { alive.current = false; window.clearInterval(timer); };
   }, []);
 
   async function trigger(task: ScheduledTask) {
-    if (busy(task) || pendingRef.current.has(task.id) || !token.trim()) return;
-    pendingRef.current.add(task.id);
-    setPending([...pendingRef.current]);
+    if (busy(task) || pending.has(task.id) || !token.trim()) return;
+    setPending((prev) => new Set(prev).add(task.id));
     setMessage('');
     try {
       const result = await triggerScheduledTask(task.id, token.trim());
@@ -47,8 +51,13 @@ export function SourcesPage() {
     } catch (reason) {
       if (alive.current) setMessage(formatErrorMessage('手动采集失败', reason));
     } finally {
-      pendingRef.current.delete(task.id);
-      if (alive.current) setPending([...pendingRef.current]);
+      if (alive.current) {
+        setPending((prev) => {
+          const next = new Set(prev);
+          next.delete(task.id);
+          return next;
+        });
+      }
     }
   }
 
@@ -70,7 +79,9 @@ export function SourcesPage() {
     {loading && <p role="status">正在加载定时采集任务...</p>}
     {!loading && !error && tasks.length === 0 && <p className="card">当前未安装定时采集任务。</p>}
     <div className="grid two-column">
-      {tasks.map((task) => <article className="card" key={task.id}>
+      {tasks.map((task) => {
+        const isPending = pending.has(task.id);
+        return <article className="card" key={task.id}>
         <div className="card-header"><h2>{task.name}</h2>
           <span className="badge">{busy(task) ? '运行中' : task.service_state}</span></div>
         <p className="muted">{task.timer}</p>
@@ -83,11 +94,12 @@ export function SourcesPage() {
           <div><dt>上次进程结果</dt><dd>{task.last_result || '—'} / exit {task.exit_code || '—'}</dd></div>
         </dl>
         <button type="button" aria-label={`手动采集 ${task.name}`}
-          disabled={!!error || !task.available || busy(task) || pending.includes(task.id) || !token.trim()}
-          aria-busy={pending.includes(task.id)} onClick={() => void trigger(task)}>
-          {pending.includes(task.id) ? '提交中...' : busy(task) ? '采集中...' : '手动采集'}
+          disabled={!!error || !task.available || busy(task) || isPending || !token.trim()}
+          aria-busy={isPending} onClick={() => void trigger(task)}>
+          {isPending ? '提交中...' : busy(task) ? '采集中...' : '手动采集'}
         </button>
-      </article>)}
+      </article>;
+      })}
     </div>
   </section>;
 }

@@ -50,7 +50,7 @@ export function nodeRelationCounts(edges: VideoGraphEdge[]) {
 export function parallelEdgeStyles(edges: VideoGraphEdge[]) {
   const groups = new Map<string, VideoGraphEdge[]>();
   for (const edge of edges) {
-    const key = JSON.stringify([edge.source, edge.target].sort());
+    const key = edge.source <= edge.target ? `${edge.source}\0${edge.target}` : `${edge.target}\0${edge.source}`;
     const group = groups.get(key) ?? [];
     group.push(edge); groups.set(key, group);
   }
@@ -74,11 +74,16 @@ export function mergeGraphData(previous: VideoGraphData, incoming: VideoGraphDat
   // Add complete relation pairs together, so exhausting edges cannot leave isolated nodes.
   // Reserve room for new neighbors before filling it with links between existing nodes.
   for (const edge of incoming.edges) {
-    const missing = [...new Set([edge.source, edge.target])].filter((id) => !nodes.has(id));
-    if (!missing.length) continue;
-    if (missing.some((id) => !candidates.has(id)) || nodes.size + missing.length > maxNodes
+    const missingSrc = !nodes.has(edge.source);
+    const missingTgt = edge.target !== edge.source && !nodes.has(edge.target);
+    const missingCount = (missingSrc ? 1 : 0) + (missingTgt ? 1 : 0);
+    if (!missingCount) continue;
+    if ((missingSrc && !candidates.has(edge.source))
+      || (missingTgt && !candidates.has(edge.target))
+      || nodes.size + missingCount > maxNodes
       || (!edges.has(edge.id) && edges.size >= maxEdges)) { truncated = true; continue; }
-    for (const id of missing) nodes.set(id, candidates.get(id)!);
+    if (missingSrc) nodes.set(edge.source, candidates.get(edge.source)!);
+    if (missingTgt) nodes.set(edge.target, candidates.get(edge.target)!);
     edges.set(edge.id, edge);
   }
   for (const edge of incoming.edges) {
@@ -160,9 +165,10 @@ export function findShortestKnowledgePath(
   const visited = new Set([startId]);
   const parent = new Map<string, { prevId: string; step: KnowledgePathStep }>();
   const queue: Array<{ id: string; depth: number }> = [{ id: startId, depth: 0 }];
+  let head = 0;
 
-  while (queue.length) {
-    const current = queue.shift()!;
+  while (head < queue.length) {
+    const current = queue[head++]!;
     if (current.depth >= maxHops) continue;
     for (const neighbor of adjacency.get(current.id) ?? []) {
       if (visited.has(neighbor.nextId)) continue;

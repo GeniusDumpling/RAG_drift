@@ -1,11 +1,39 @@
+import asyncio
 import json
 from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
 from typing import Any, Protocol
+from weakref import WeakKeyDictionary
 
 import httpx
 
 from app.schemas.search import EvidenceObject
 from app.services.conversation_policy import CAPABILITIES, conversation_intent
+
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+_LOOP_CLIENTS: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = WeakKeyDictionary()
+
+
+@asynccontextmanager
+async def _shared_async_client(timeout_seconds: float):
+    if httpx.AsyncClient is not _REAL_ASYNC_CLIENT:
+        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+            yield client
+        return
+    loop = asyncio.get_running_loop()
+    client = _LOOP_CLIENTS.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=timeout_seconds)
+        _LOOP_CLIENTS[loop] = client
+    yield client
+
+
+async def close_shared_llm_clients() -> None:
+    clients = list(_LOOP_CLIENTS.values())
+    _LOOP_CLIENTS.clear()
+    for client in clients:
+        if not client.is_closed:
+            await client.aclose()
 
 
 class AnswerGenerationError(RuntimeError):
@@ -135,12 +163,13 @@ class LLMAnswerClient:
         received_text = False
         completed = False
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+            async with _shared_async_client(self.timeout_seconds) as client:
                 async with client.stream(
                     "POST",
                     f"{self.base_url}/chat/completions",
                     headers={"Authorization": f"Bearer {self.api_key}"},
                     json=payload,
+                    timeout=self.timeout_seconds,
                 ) as response:
                     response.raise_for_status()
                     async for line in response.aiter_lines():
@@ -170,10 +199,11 @@ class LLMAnswerClient:
     async def rewrite_question(self, query: str, history: list[dict[str, str]]) -> str:
         if conversation_intent(query) is not None:
             return query
-        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+        async with _shared_async_client(self.timeout_seconds) as client:
             response = await client.post(
                 f"{self.base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {self.api_key}"},
+                timeout=self.timeout_seconds,
                 json={
                     "model": self.model,
                     "temperature": 0,

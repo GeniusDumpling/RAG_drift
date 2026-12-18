@@ -33,6 +33,10 @@ async def _pooled_async_client(timeout: float):
     yield client
 
 
+class TruncatedResponseError(RuntimeError):
+    """Raised when the model stops early due to output token limit or timeout."""
+
+
 class ForumClient:
     def __init__(self, settings, cache, *, cache_only=False, checkpoint=None, output=None):
         self.settings, self.cache = settings, Path(cache)
@@ -115,7 +119,10 @@ class ForumClient:
                     self.usage.record(stage, envelope.get("usage"))
                     recorded_usage = True
                     choice = envelope["choices"][0]
-                    if choice.get("finish_reason") != "stop":
+                    finish_reason = choice.get("finish_reason")
+                    if finish_reason != "stop":
+                        if stage.startswith("alignment") and finish_reason == "length":
+                            raise TruncatedResponseError("模型输出触顶截断，需缩批重试")
                         raise ValueError("模型未完整结束，不接受截断结果")
                     parsed = json.loads(choice["message"]["content"])
                     if not isinstance(parsed, dict):
@@ -126,12 +133,31 @@ class ForumClient:
                     self.trace.append(dict(stage=stage, request_hash=key, replayed=False))
                     self.heartbeat()
                     return parsed
+                except TruncatedResponseError:
+                    self.trace.append(
+                        dict(
+                            stage=stage,
+                            request_hash=key,
+                            error_type="TruncatedResponseError",
+                            attempt=attempt + 1,
+                        )
+                    )
+                    raise
                 except (httpx.TransportError, httpx.HTTPStatusError, ValueError, KeyError) as exc:
                     if response is not None and not recorded_usage:
                         self.usage.record(stage, None)
-                    retryable = isinstance(exc, httpx.TransportError | ValueError | KeyError) or (
-                        isinstance(exc, httpx.HTTPStatusError)
-                        and exc.response.status_code in {429, 500, 502, 503, 504}
+                    is_alignment_timeout = stage.startswith("alignment") and isinstance(
+                        exc, httpx.TimeoutException
+                    )
+                    retryable = (
+                        not is_alignment_timeout
+                        and (
+                            isinstance(exc, httpx.TransportError | ValueError | KeyError)
+                            or (
+                                isinstance(exc, httpx.HTTPStatusError)
+                                and exc.response.status_code in {429, 500, 502, 503, 504}
+                            )
+                        )
                     )
                     self.trace.append(
                         dict(
@@ -141,6 +167,8 @@ class ForumClient:
                             attempt=attempt + 1,
                         )
                     )
+                    if is_alignment_timeout:
+                        raise TruncatedResponseError("对齐批次请求超时，需缩批重试") from None
                     if not retryable or attempt:
                         raise RuntimeError(f"论坛模型请求失败（{type(exc).__name__}）") from None
                     delay = 2

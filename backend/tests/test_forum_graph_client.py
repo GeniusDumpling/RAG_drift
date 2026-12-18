@@ -105,6 +105,8 @@ async def test_rate_limit_is_bounded_and_retried_once(settings, tmp_path, monkey
 
 
 async def test_truncation_is_never_cached_as_success(settings, tmp_path, monkeypatch):
+    from app.services.forum_graph.client import TruncatedResponseError
+
     calls = []
 
     def handler(request):
@@ -120,6 +122,11 @@ async def test_truncation_is_never_cached_as_success(settings, tmp_path, monkeyp
     with pytest.raises(RuntimeError):
         await client.request("claims", "system", {})
     assert len(calls) == 2 and not list(tmp_path.glob("*.json"))
+
+    calls.clear()
+    with pytest.raises(TruncatedResponseError):
+        await client.request("alignment", "system", {})
+    assert len(calls) == 1 and not list(tmp_path.glob("*.json"))
 
 
 async def test_corrupt_cache_is_rejected_offline_and_repaired_online(

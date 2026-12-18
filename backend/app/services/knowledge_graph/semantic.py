@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+from collections import deque
 from dataclasses import dataclass
+
+from app.services.forum_graph.client import TruncatedResponseError
 
 from .schema import Publication
 
-BATCH_SIZE = 100
+STAGE1_BATCH_SIZE = 35
+STAGE2_BATCH_SIZE = 20
+STAGE2_MAX_CHARS = 8000
+MAX_CONCURRENCY = 4
+BATCH_SIZE = STAGE1_BATCH_SIZE
 
 AMBIGUOUS_NAME_RE = re.compile(
     r"(?:"
@@ -286,15 +294,173 @@ def _needs_stage2(cand: Candidate, status: str) -> bool:
     return cand.left_scope == "local" and cand.right_scope == "local"
 
 
+def _pack_connected_batches(
+    rows: list,
+    *,
+    max_items: int,
+    max_chars: int | None,
+    row_nodes,
+    row_chars,
+) -> list[list]:
+    """Group rows by connected entity components and greedily bin-pack into batches."""
+    if not rows:
+        return []
+    if max_items < 1:
+        raise ValueError("max_items 必须大于等于 1")
+
+    node_to_indices: dict[tuple[str, str], list[int]] = {}
+    for idx, row in enumerate(rows):
+        for node in row_nodes(row):
+            node_to_indices.setdefault(node, []).append(idx)
+
+    visited = [False] * len(rows)
+    components: list[list[int]] = []
+    for start in range(len(rows)):
+        if visited[start]:
+            continue
+        queue = deque([start])
+        visited[start] = True
+        order: list[int] = []
+        while queue:
+            cur = queue.popleft()
+            order.append(cur)
+            for node in row_nodes(rows[cur]):
+                for nxt in node_to_indices.get(node, ()):
+                    if not visited[nxt]:
+                        visited[nxt] = True
+                        queue.append(nxt)
+        components.append(order)
+
+    def fits(cur_len: int, cur_chars: int, add_len: int, add_chars: int) -> bool:
+        if cur_len + add_len > max_items:
+            return False
+        if max_chars is not None and cur_len > 0 and cur_chars + add_chars > max_chars:
+            return False
+        return True
+
+    batches: list[list] = []
+    current: list = []
+    current_chars = 0
+
+    for comp in components:
+        comp_rows = [rows[i] for i in comp]
+        comp_chars = sum(row_chars(r) for r in comp_rows)
+        if fits(len(current), current_chars, len(comp_rows), comp_chars):
+            current.extend(comp_rows)
+            current_chars += comp_chars
+            continue
+        if current:
+            batches.append(current)
+            current = []
+            current_chars = 0
+        if fits(0, 0, len(comp_rows), comp_chars):
+            current = list(comp_rows)
+            current_chars = comp_chars
+            continue
+        # Oversized component: split along BFS order while respecting item and char limits.
+        sub: list = []
+        sub_chars = 0
+        for row in comp_rows:
+            rc = row_chars(row)
+            if sub and not fits(len(sub), sub_chars, 1, rc):
+                batches.append(sub)
+                sub = []
+                sub_chars = 0
+            sub.append(row)
+            sub_chars += rc
+        if sub:
+            current = sub
+            current_chars = sub_chars
+
+    if current:
+        batches.append(current)
+    return batches
+
+
+async def _run_batch_with_halving(
+    client,
+    semaphore: asyncio.Semaphore,
+    stage: str,
+    prompt: str,
+    model: str,
+    batch: list,
+    build_row,
+    parse_result,
+    halving_counter: list[int],
+):
+    payload_pairs = [build_row(idx, row) for idx, row in enumerate(batch, 1)]
+    try:
+        async with semaphore:
+            result = await client.request(stage, prompt, {"model": model, "pairs": payload_pairs})
+    except TruncatedResponseError:
+        if len(batch) <= 1:
+            raise
+        halving_counter[0] += 1
+        mid = len(batch) // 2
+        left_res, right_res = await asyncio.gather(
+            _run_batch_with_halving(
+                client,
+                semaphore,
+                stage,
+                prompt,
+                model,
+                batch[:mid],
+                build_row,
+                parse_result,
+                halving_counter,
+            ),
+            _run_batch_with_halving(
+                client,
+                semaphore,
+                stage,
+                prompt,
+                model,
+                batch[mid:],
+                build_row,
+                parse_result,
+                halving_counter,
+            ),
+        )
+        return left_res, right_res, True
+    return parse_result(result, batch), None, False
+
+
+def _flatten_stage1(node, same_out: list[Candidate], uncertain_out: list[Candidate]) -> None:
+    first, second, split = node
+    if split:
+        _flatten_stage1(first, same_out, uncertain_out)
+        _flatten_stage1(second, same_out, uncertain_out)
+    else:
+        same_items, uncertain_items = first
+        same_out.extend(same_items)
+        uncertain_out.extend(uncertain_items)
+
+
+def _flatten_stage2(node, confirmed_out: list[tuple[str, str]]) -> None:
+    first, second, split = node
+    if split:
+        _flatten_stage2(first, confirmed_out)
+        _flatten_stage2(second, confirmed_out)
+    else:
+        confirmed_out.extend(first)
+
+
 async def semantic_matches(
     client,
     candidates,
     *,
-    batch_size: int = BATCH_SIZE,
+    batch_size: int | None = None,
+    stage1_batch_size: int = STAGE1_BATCH_SIZE,
+    stage2_batch_size: int = STAGE2_BATCH_SIZE,
+    stage2_max_chars: int = STAGE2_MAX_CHARS,
+    max_concurrency: int = MAX_CONCURRENCY,
     return_stats: bool = False,
 ):
-    """Run Stage 1 name/type screening and targeted Stage 2 minimal-context verification."""
+    """Run Stage 1 screening and targeted Stage 2 verification with connected-component batching."""
     items = [_coerce_candidate(item) for item in candidates]
+    s1_limit = batch_size if batch_size is not None else stage1_batch_size
+    s2_limit = batch_size if batch_size is not None else stage2_batch_size
+    semaphore = asyncio.Semaphore(max(1, max_concurrency))
 
     # Stage 1: deduplicate by (stripped_a, ta, sa, stripped_b, tb, sb) per model.
     groups: dict[str, dict[tuple[str, str, str, str, str, str], list[Candidate]]] = {}
@@ -309,35 +475,61 @@ async def semantic_matches(
         )
         groups.setdefault(cand.model, {}).setdefault(key, []).append(cand)
 
+    stage1_unique = sum(len(pairs) for pairs in groups.values())
+    stage1_halvings = [0]
+
+    def build_s1_row(idx: int, entry) -> dict[str, object]:
+        (a, ta, sa, b, tb, sb), _ = entry
+        row: dict[str, object] = {"id": idx, "a": a, "b": b}
+        if ta:
+            row["ta"] = ta
+        if sa:
+            row["sa"] = sa
+        if tb:
+            row["tb"] = tb
+        if sb:
+            row["sb"] = sb
+        return row
+
+    def parse_s1_result(result: dict, batch: list) -> tuple[list[Candidate], list[Candidate]]:
+        same_ids = _parse_indices(result.get("same"), len(batch))
+        uncertain_ids = _parse_indices(result.get("uncertain"), len(batch)) - same_ids
+        same_items: list[Candidate] = []
+        uncertain_items: list[Candidate] = []
+        for idx in sorted(same_ids):
+            same_items.extend(batch[idx - 1][1])
+        for idx in sorted(uncertain_ids):
+            uncertain_items.extend(batch[idx - 1][1])
+        return same_items, uncertain_items
+
+    s1_tasks = []
+    for model, pairs in groups.items():
+        batches = _pack_connected_batches(
+            list(pairs.items()),
+            max_items=s1_limit,
+            max_chars=None,
+            row_nodes=lambda entry: (("L", entry[0][0]), ("R", entry[0][3])),
+            row_chars=lambda entry: len(entry[0][0]) + len(entry[0][3]),
+        )
+        for batch in batches:
+            s1_tasks.append(
+                _run_batch_with_halving(
+                    client,
+                    semaphore,
+                    "alignment",
+                    PROMPT,
+                    model,
+                    batch,
+                    build_s1_row,
+                    parse_s1_result,
+                    stage1_halvings,
+                )
+            )
+
     stage1_same: list[Candidate] = []
     stage1_uncertain: list[Candidate] = []
-    stage1_unique = sum(len(pairs) for pairs in groups.values())
-
-    for model, pairs in groups.items():
-        rows = list(pairs.items())
-        for start in range(0, len(rows), batch_size):
-            batch = rows[start : start + batch_size]
-            payload_pairs = []
-            for idx, ((a, ta, sa, b, tb, sb), _) in enumerate(batch, 1):
-                row: dict[str, object] = {"id": idx, "a": a, "b": b}
-                if ta:
-                    row["ta"] = ta
-                if sa:
-                    row["sa"] = sa
-                if tb:
-                    row["tb"] = tb
-                if sb:
-                    row["sb"] = sb
-                payload_pairs.append(row)
-            result = await client.request(
-                "alignment", PROMPT, {"model": model, "pairs": payload_pairs}
-            )
-            same_ids = _parse_indices(result.get("same"), len(batch))
-            uncertain_ids = _parse_indices(result.get("uncertain"), len(batch)) - same_ids
-            for idx in sorted(same_ids):
-                stage1_same.extend(batch[idx - 1][1])
-            for idx in sorted(uncertain_ids):
-                stage1_uncertain.extend(batch[idx - 1][1])
+    for node in await asyncio.gather(*s1_tasks):
+        _flatten_stage1(node, stage1_same, stage1_uncertain)
 
     direct_matches: list[tuple[str, str]] = []
     escalated: list[tuple[str, Candidate]] = []
@@ -370,48 +562,81 @@ async def semantic_matches(
         )
         verify_groups.setdefault(cand.model, {}).setdefault(key, []).append(cand)
 
-    stage2_confirmed: list[tuple[str, str]] = []
     stage2_unique = sum(len(pairs) for pairs in verify_groups.values())
+    stage2_halvings = [0]
 
+    def build_s2_row(idx: int, entry) -> dict[str, object]:
+        (src, a, ta, sa, ctx_a, b, tb, sb, ctx_b), _ = entry
+        row: dict[str, object] = {"id": idx, "src": src, "a": a, "b": b}
+        if ta:
+            row["ta"] = ta
+        if sa:
+            row["sa"] = sa
+        if ctx_a:
+            row["ctx_a"] = ctx_a
+        if tb:
+            row["tb"] = tb
+        if sb:
+            row["sb"] = sb
+        if ctx_b:
+            row["ctx_b"] = ctx_b
+        return row
+
+    def parse_s2_result(result: dict, batch: list) -> list[tuple[str, str]]:
+        confirmed_ids = _parse_indices(result.get("same"), len(batch))
+        out: list[tuple[str, str]] = []
+        for idx in sorted(confirmed_ids):
+            for cand in batch[idx - 1][1]:
+                out.append((cand.left_id, cand.right_id))
+        return out
+
+    s2_tasks = []
     for model, pairs in verify_groups.items():
-        rows = list(pairs.items())
-        for start in range(0, len(rows), batch_size):
-            batch = rows[start : start + batch_size]
-            payload_pairs = []
-            for idx, ((src, a, ta, sa, ctx_a, b, tb, sb, ctx_b), _) in enumerate(batch, 1):
-                row = {"id": idx, "src": src, "a": a, "b": b}
-                if ta:
-                    row["ta"] = ta
-                if sa:
-                    row["sa"] = sa
-                if ctx_a:
-                    row["ctx_a"] = ctx_a
-                if tb:
-                    row["tb"] = tb
-                if sb:
-                    row["sb"] = sb
-                if ctx_b:
-                    row["ctx_b"] = ctx_b
-                payload_pairs.append(row)
-            result = await client.request(
-                "alignment_verify", VERIFY_PROMPT, {"model": model, "pairs": payload_pairs}
+        batches = _pack_connected_batches(
+            list(pairs.items()),
+            max_items=s2_limit,
+            max_chars=stage2_max_chars,
+            row_nodes=lambda entry: (("L", entry[0][1]), ("R", entry[0][5])),
+            row_chars=lambda entry: (
+                len(entry[0][1]) + len(entry[0][4]) + len(entry[0][5]) + len(entry[0][8])
+            ),
+        )
+        for batch in batches:
+            s2_tasks.append(
+                _run_batch_with_halving(
+                    client,
+                    semaphore,
+                    "alignment_verify",
+                    VERIFY_PROMPT,
+                    model,
+                    batch,
+                    build_s2_row,
+                    parse_s2_result,
+                    stage2_halvings,
+                )
             )
-            confirmed_ids = _parse_indices(result.get("same"), len(batch))
-            for idx in sorted(confirmed_ids):
-                for cand in batch[idx - 1][1]:
-                    stage2_confirmed.append((cand.left_id, cand.right_id))
+
+    stage2_confirmed: list[tuple[str, str]] = []
+    for node in await asyncio.gather(*s2_tasks):
+        _flatten_stage2(node, stage2_confirmed)
 
     matches = direct_matches + stage2_confirmed
     if return_stats:
         stats = dict(
             unique_inputs=stage1_unique,
             stage1_unique=stage1_unique,
+            stage1_batches=len(s1_tasks),
+            stage1_halvings=stage1_halvings[0],
             stage1_same=len(stage1_same),
             stage1_uncertain=len(stage1_uncertain),
             stage2_candidates=len(escalated),
             stage2_unique=stage2_unique,
+            stage2_batches=len(s2_tasks),
+            stage2_halvings=stage2_halvings[0],
             stage2_confirmed=len(stage2_confirmed),
             stage2_rejected=len(escalated) - len(stage2_confirmed),
+            stage1_direct_matches=direct_matches,
+            stage2_confirmed_matches=stage2_confirmed,
         )
         return matches, stats
     return matches, stage1_unique

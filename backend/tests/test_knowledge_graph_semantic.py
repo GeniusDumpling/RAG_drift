@@ -29,8 +29,100 @@ def test_deduplicate_per_model_and_restore_ids():
 def test_batch_numbers_restart():
     client = AsyncMock()
     client.request.return_value = {"same": [1]}
-    pairs = [(str(i), "target", "X", str(i), "电机") for i in range(101)]
-    assert asyncio.run(semantic_matches(client, pairs))[0] == [("0", "target"), ("100", "target")]
+    pairs = [(str(i), "target", "X", str(i), "电机") for i in range(71)]
+    assert asyncio.run(semantic_matches(client, pairs))[0] == [
+        ("0", "target"),
+        ("35", "target"),
+        ("70", "target"),
+    ]
+    assert asyncio.run(semantic_matches(client, pairs, batch_size=50))[0] == [
+        ("0", "target"),
+        ("50", "target"),
+    ]
+
+
+def test_connected_components_stay_in_same_batch():
+    client = AsyncMock()
+    client.request.return_value = {"same": []}
+    # Interleaved competing pairs for "电量指示灯" (indices 0, 2, 4) vs separate pairs (1, 3)
+    pairs = [
+        ("l1", "r1", "X", "aircraft battery indicator", "电量指示灯"),
+        ("l2", "r2", "X", "gimbal", "云台"),
+        ("l3", "r1", "X", "rc battery indicator", "电量指示灯"),
+        ("l4", "r4", "X", "compass", "指南针"),
+        ("l5", "r1", "X", "battery indicator", "电量指示灯"),
+    ]
+    asyncio.run(semantic_matches(client, pairs, stage1_batch_size=3))
+    batches = [
+        [row["a"] for row in call.args[-1]["pairs"]] for call in client.request.call_args_list
+    ]
+    assert len(batches) == 2
+    assert set(batches[0]) == {
+        "aircraft battery indicator",
+        "rc battery indicator",
+        "battery indicator",
+    }
+    assert set(batches[1]) == {"gimbal", "compass"}
+
+
+def test_adaptive_halving_on_truncation_without_deadlock():
+    from app.services.forum_graph.client import TruncatedResponseError
+
+    seen_sizes = []
+
+    async def fake_request(stage, prompt, payload):
+        pairs = payload["pairs"]
+        seen_sizes.append(len(pairs))
+        if len(pairs) > 2:
+            raise TruncatedResponseError("truncated")
+        return {"same": [1], "uncertain": []}
+
+    client = AsyncMock()
+    client.request.side_effect = fake_request
+    pairs = [(f"l{i}", f"r{i}", "X", f"a{i}", f"b{i}") for i in range(4)]
+    matches, stats = asyncio.run(
+        semantic_matches(
+            client, pairs, stage1_batch_size=4, max_concurrency=1, return_stats=True
+        )
+    )
+    assert seen_sizes == [4, 2, 2]
+    assert matches == [("l0", "r0"), ("l2", "r2")]
+    assert stats["stage1_batches"] == 1
+    assert stats["stage1_halvings"] == 1
+
+
+def test_stage2_respects_char_budget():
+    client = AsyncMock()
+    client.request.side_effect = [
+        {"same": [1, 2, 3], "uncertain": []},
+        {"same": [1]},
+        {"same": [1]},
+        {"same": [1]},
+    ]
+    long_ctx = "x" * 200
+    candidates = [
+        Candidate(
+            left_id=f"v{i}",
+            right_id=f"d{i}",
+            model="X1",
+            left_name=f"button {i}",
+            right_name=f"按键 {i}",
+            left_context=long_ctx,
+            right_context=long_ctx,
+        )
+        for i in range(3)
+    ]
+    matches, stats = asyncio.run(
+        semantic_matches(
+            client,
+            candidates,
+            stage2_batch_size=20,
+            stage2_max_chars=500,
+            return_stats=True,
+        )
+    )
+    assert len(matches) == 3
+    assert stats["stage2_batches"] == 3
 
 
 def test_invalid_index():
@@ -134,12 +226,18 @@ def test_two_stage_routing_targeted_signals_and_src_tags():
     assert stats == dict(
         unique_inputs=5,
         stage1_unique=5,
+        stage1_batches=1,
+        stage1_halvings=0,
         stage1_same=4,
         stage1_uncertain=1,
         stage2_candidates=4,
         stage2_unique=4,
+        stage2_batches=1,
+        stage2_halvings=0,
         stage2_confirmed=1,
         stage2_rejected=3,
+        stage1_direct_matches=[("v1", "d1")],
+        stage2_confirmed_matches=[("v5", "d5")],
     )
     assert [c.args[0] for c in client.request.call_args_list] == ["alignment", "alignment_verify"]
     stage2_rows = client.request.call_args_list[1].args[-1]["pairs"]

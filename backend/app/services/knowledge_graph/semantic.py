@@ -44,6 +44,7 @@ PROMPT = """判断无人机知识图谱中两个候选实体是否指代同一�
    - 物理硬件模块与抽象技术/信号混淆：实体硬件部件与抽象技术概念或信号来源。
 3. 信息不足需结合原文语境复核 → 放入 uncertain：
    - 省略设备归属，仅凭名称无法确认是否指向同一宿主设备。
+   - 同一机型或领域语境下仅存在省略方位/修饰语、繁简或地区术语差异、或疑似语音转写近音错拼，仅凭名称难以确认是否指向同一对象。
    - 仅凭名称无法确认是默认标配配件还是通用可换配件，或无法确认是界面虚拟元素还是实体硬件。
    - 仅凭名称无法确认是特定协议消息还是通用概念，或无法区分物理硬件与抽象技术/信号。
    - 若仅高度相关或明显不同，不要放入 uncertain，直接排除。
@@ -93,6 +94,7 @@ class Candidate:
     right_context: str = ""
     left_unowned_local: bool = False
     right_unowned_local: bool = False
+    score: float = 0.0
 
 
 def _collapse(text: str, limit: int = 120) -> str:
@@ -301,12 +303,21 @@ def _pack_connected_batches(
     max_chars: int | None,
     row_nodes,
     row_chars,
+    row_score=None,
 ) -> list[list]:
-    """Group rows by connected entity components and greedily bin-pack into batches."""
+    """Group rows by connected entity components and greedily bin-pack into batches.
+
+    When row_score is supplied with non-zero scores, components and oversized-component
+    splits are stratified by descending retrieval confidence to prevent positive-rate
+    dilution in large candidate pools.
+    """
     if not rows:
         return []
     if max_items < 1:
         raise ValueError("max_items 必须大于等于 1")
+
+    scores = [float(row_score(r)) for r in rows] if row_score is not None else None
+    use_scores = bool(scores and any(s > 0.0 for s in scores))
 
     node_to_indices: dict[tuple[str, str], list[int]] = {}
     for idx, row in enumerate(rows):
@@ -331,6 +342,9 @@ def _pack_connected_batches(
                         queue.append(nxt)
         components.append(order)
 
+    if use_scores and scores is not None:
+        components.sort(key=lambda comp: max(scores[i] for i in comp), reverse=True)
+
     def fits(cur_len: int, cur_chars: int, add_len: int, add_chars: int) -> bool:
         if cur_len + add_len > max_items:
             return False
@@ -343,7 +357,10 @@ def _pack_connected_batches(
     current_chars = 0
 
     for comp in components:
-        comp_rows = [rows[i] for i in comp]
+        if use_scores and scores is not None and len(comp) > max_items:
+            comp_rows = [rows[i] for i in sorted(comp, key=lambda idx: scores[idx], reverse=True)]
+        else:
+            comp_rows = [rows[i] for i in comp]
         comp_chars = sum(row_chars(r) for r in comp_rows)
         if fits(len(current), current_chars, len(comp_rows), comp_chars):
             current.extend(comp_rows)
@@ -510,6 +527,7 @@ async def semantic_matches(
             max_chars=None,
             row_nodes=lambda entry: (("L", entry[0][0]), ("R", entry[0][3])),
             row_chars=lambda entry: len(entry[0][0]) + len(entry[0][3]),
+            row_score=lambda entry: max(c.score for c in entry[1]),
         )
         for batch in batches:
             s1_tasks.append(

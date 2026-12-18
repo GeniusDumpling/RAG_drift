@@ -80,6 +80,7 @@ def semantic_pass(
     contexts = build_entity_contexts(
         publications, video_chunks=video_chunks, manual_sections=manual_sections
     )
+    scores = pair_scores or {}
     todo = []
     for left, right in pairs:
         a, b = refs[left], refs[right]
@@ -93,10 +94,11 @@ def semantic_pass(
         model = models.get(right_source) or models.get(left_source, "")
         ctx_a = contexts.get((left_source, a["id"]))
         ctx_b = contexts.get((right_source, b["id"]))
+        ca_id, cb_id = canonical(a), canonical(b)
         todo.append(
             Candidate(
-                left_id=canonical(a),
-                right_id=canonical(b),
+                left_id=ca_id,
+                right_id=cb_id,
                 model=model,
                 left_name=a["name"],
                 right_name=b["name"],
@@ -108,10 +110,9 @@ def semantic_pass(
                 right_context=ctx_b.text if ctx_b else "",
                 left_unowned_local=ctx_a.unowned_local if ctx_a else False,
                 right_unowned_local=ctx_b.unowned_local if ctx_b else False,
+                score=scores.get(frozenset((ca_id, cb_id)), 0.0),
             )
         )
-
-    scores = pair_scores or {}
 
     async def _run():
         matches, stats = await semantic_matches(client, todo, return_stats=True)
@@ -345,7 +346,11 @@ def evaluate(
         if auto_candidates and generated is not None:
             candidates = [(g.left_ref, g.right_ref) for g in generated]
             pair_scores = {
-                frozenset((g.left_id, g.right_id)): (g.cosine or 0.0)
+                frozenset((g.left_id, g.right_id)): (
+                    (g.cosine or 0.0)
+                    + (0.08 if ("lexical" in g.channels and "vector" in g.channels) else 0.0)
+                    + (0.04 if ("lexical" in g.channels and "vector" not in g.channels) else 0.0)
+                )
                 for g in generated
             }
         else:

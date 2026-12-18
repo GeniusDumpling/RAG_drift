@@ -387,3 +387,26 @@ def test_build_entity_contexts_collects_multiple_mentions_and_sections():
     assert d_ctx.scope_kind == "product"
     assert "所属:智能飞行电池" in d_ctx.text
     assert "飞行器 / 智能飞行电池; 产品概述 / 激活" in d_ctx.text
+
+
+def test_score_stratified_packing_groups_high_confidence_pairs_first():
+    from app.services.knowledge_graph.semantic import _pack_connected_batches
+
+    # One oversized connected chain of 4 pairs where high-score pairs sit at the end of BFS.
+    rows = [
+        ("a1", "b1", 0.55),
+        ("a1", "b2", 0.92),
+        ("a2", "b2", 0.60),
+        ("a2", "b3", 0.95),
+    ]
+    batches = _pack_connected_batches(
+        rows,
+        max_items=2,
+        max_chars=None,
+        row_nodes=lambda r: (("L", r[0]), ("R", r[1])),
+        row_chars=lambda r: len(r[0]) + len(r[1]),
+        row_score=lambda r: r[2],
+    )
+    assert len(batches) == 2
+    assert [r[2] for r in batches[0]] == [0.95, 0.92]
+    assert [r[2] for r in batches[1]] == [0.60, 0.55]

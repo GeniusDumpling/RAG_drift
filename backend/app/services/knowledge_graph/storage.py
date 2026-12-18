@@ -4,7 +4,16 @@ from app.services.graph_storage import Neo4jStore
 
 from .schema import Publication, digest, encode, normalized, source_key
 
-LABELS = ("KGSource", "KGBuild", "KGEntity", "KGFact", "KGEvidence", "KGMention")
+LABELS = (
+    "KGSource",
+    "KGBuild",
+    "KGEntity",
+    "KGFact",
+    "KGEvidence",
+    "KGMention",
+    "KGAlignmentRun",
+    "KGCanonicalEntity",
+)
 
 
 def initialize(driver, database):
@@ -19,6 +28,9 @@ def initialize(driver, database):
             ("kgsource_type", "KGSource", "n.source_type"),
             ("kgentity_normalized", "KGEntity", "n.normalized_name"),
             ("kgfact_predicate", "KGFact", "n.predicate"),
+            ("kgcanonical_normalized", "KGCanonicalEntity", "n.normalized_name"),
+            ("kgcanonical_type", "KGCanonicalEntity", "n.entity_type"),
+            ("kgalignmentrun_active", "KGAlignmentRun", "n.active"),
         ):
             session.run(
                 f"CREATE INDEX {name} IF NOT EXISTS FOR (n:{label}) ON ({props})"
@@ -151,6 +163,86 @@ def set_visibility(tx, source_type, external_id, *, withdrawn, clear_active=Fals
         withdrawn=withdrawn,
         clear=clear_active,
     ).consume()
+
+
+def load_active_publications(store, source_type=None) -> list[Publication]:
+    """Load all active, non-withdrawn Publication snapshots from the unified store."""
+    rows = store.read(
+        "MATCH (s:KGSource)-[:KG_HAS_BUILD]->(b:KGBuild) "
+        "WHERE s.active_build_id = b.id AND NOT coalesce(s.withdrawn, false) "
+        "AND ($type IS NULL OR s.source_type = $type) "
+        "RETURN b.payload_json AS payload_json ORDER BY s.id",
+        type=source_type,
+    )
+    return [Publication.model_validate_json(row["payload_json"]) for row in rows]
+
+
+def clear_alignment(tx) -> None:
+    """Atomically remove the canonical alignment overlay without touching raw projections."""
+    tx.run("MATCH ()-[r:KG_ALIGNED_TO]->() DELETE r").consume()
+    tx.run("MATCH (c:KGCanonicalEntity) DETACH DELETE c").consume()
+    tx.run("MATCH (r:KGAlignmentRun) WHERE r.active = true SET r.active = false").consume()
+
+
+def publish_alignment(tx, run_record: dict, canonical_rows: list[dict], link_rows: list[dict]) -> dict:
+    """Atomically replace the active KGCanonicalEntity overlay inside one Neo4j transaction.
+
+    Raw KGSource/KGBuild/KGEntity/KGFact/KGMention/KGEvidence nodes are never mutated,
+    preserving strict readback verification and per-source withdrawal/republication.
+    """
+    clear_alignment(tx)
+    tx.run(
+        "MERGE (r:KGAlignmentRun {id:$id}) "
+        "SET r.active=true, r.created_at=$created_at, r.pipeline_version=$pipeline_version, "
+        "r.source_builds_hash=$source_builds_hash, r.source_count=$source_count, "
+        "r.entity_count=$entity_count, r.cluster_count=$cluster_count, "
+        "r.aligned_entity_count=$aligned_entity_count, r.stats_json=$stats_json",
+        id=run_record["id"],
+        created_at=run_record["created_at"],
+        pipeline_version=run_record["pipeline_version"],
+        source_builds_hash=run_record["source_builds_hash"],
+        source_count=run_record["source_count"],
+        entity_count=run_record["entity_count"],
+        cluster_count=run_record["cluster_count"],
+        aligned_entity_count=run_record["aligned_entity_count"],
+        stats_json=encode(run_record.get("stats") or {}),
+    ).consume()
+
+    if canonical_rows:
+        tx.run(
+            "UNWIND $rows AS row "
+            "CREATE (c:KGCanonicalEntity {"
+            "id:row.id, name:row.name, normalized_name:row.normalized_name, "
+            "entity_type:row.entity_type, scope:row.scope, "
+            "aliases_json:row.aliases_json, aliases_search:row.aliases_search, "
+            "member_count:row.member_count, source_types_json:row.source_types_json, "
+            "run_id:$run_id"
+            "})",
+            rows=canonical_rows,
+            run_id=run_record["id"],
+        ).consume()
+
+    linked_count = 0
+    if link_rows:
+        linked_count = tx.run(
+            "UNWIND $rows AS row "
+            "MATCH (e:KGEntity {id:row.entity_id}), (c:KGCanonicalEntity {id:row.canonical_id}) "
+            "MERGE (e)-[rel:KG_ALIGNED_TO]->(c) "
+            "SET rel.run_id=$run_id, rel.method=row.method "
+            "RETURN count(rel) AS n",
+            rows=link_rows,
+            run_id=run_record["id"],
+        ).single()["n"]
+        if linked_count != len(link_rows):
+            raise ValueError(
+                f"对齐写入实体缺失：期望链接 {len(link_rows)} 个实体，实际命中 {linked_count} 个"
+            )
+
+    return dict(
+        run_id=run_record["id"],
+        canonical_entities=len(canonical_rows),
+        aligned_links=linked_count,
+    )
 
 
 class UnifiedGraphStore(Neo4jStore):

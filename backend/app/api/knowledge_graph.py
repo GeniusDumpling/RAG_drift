@@ -37,6 +37,29 @@ async def verify(source_id: str = Query(min_length=1, max_length=300)):
     return await _query(lambda store: queries.verify(store, source_id))
 
 
+@router.get("/alignment")
+async def alignment_status():
+    return await _query(queries.alignment_status)
+
+
+@router.get("/entities")
+async def canonical_entities(
+    q: str = Query(default="", max_length=1000),
+    entity_type: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    return await _query(
+        lambda store: queries.canonical_entities(
+            store,
+            q,
+            entity_type=entity_type,
+            limit=limit,
+            offset=offset,
+        )
+    )
+
+
 @router.get("/retrieve")
 async def retrieve(
     q: str = Query(default="", max_length=1000),
@@ -44,6 +67,7 @@ async def retrieve(
     source_id: str | None = None,
     entity_id: str | None = None,
     predicate: str | None = None,
+    use_alignment: bool = True,
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ):
@@ -55,6 +79,7 @@ async def retrieve(
             source_id=source_id,
             entity_id=entity_id,
             predicate=predicate,
+            use_alignment=use_alignment,
             limit=limit,
             offset=offset,
         )

@@ -138,6 +138,71 @@ ACTIVE = (
 )
 
 
+def alignment_status(store):
+    rows = store.read(
+        "MATCH (r:KGAlignmentRun) WHERE r.active = true "
+        "RETURN r ORDER BY r.created_at DESC LIMIT 1"
+    )
+    if not rows:
+        return dict(active=False)
+    rec = dict(rows[0]["r"])
+    stats_raw = rec.pop("stats_json", None)
+    rec["stats"] = json.loads(stats_raw) if stats_raw else {}
+    rec["active"] = True
+    return rec
+
+
+def canonical_entities(store, q="", *, entity_type=None, limit=50, offset=0):
+    if not 1 <= limit <= 200 or offset < 0:
+        raise ValueError("limit 须为 1 到 200，offset 不能为负")
+    rows = store.read(
+        "MATCH (c:KGCanonicalEntity) "
+        "WHERE ($etype IS NULL OR c.entity_type = $etype) "
+        "AND ($q = '' OR c.normalized_name CONTAINS $q OR coalesce(c.aliases_search, '') CONTAINS $q) "
+        "OPTIONAL MATCH (e:KGEntity)-[:KG_ALIGNED_TO]->(c) "
+        "WITH c, collect(DISTINCT e.id) AS member_ids "
+        "ORDER BY c.member_count DESC, c.name ASC "
+        "SKIP $offset LIMIT $limit "
+        "RETURN c, member_ids",
+        q=normalized(q),
+        etype=entity_type,
+        limit=limit,
+        offset=offset,
+    )
+    items = []
+    for row in rows:
+        c = dict(row["c"])
+        items.append(
+            dict(
+                id=c["id"],
+                name=c["name"],
+                normalized_name=c["normalized_name"],
+                entity_type=c["entity_type"],
+                scope=c["scope"],
+                aliases=json.loads(c.get("aliases_json") or "[]"),
+                source_types=json.loads(c.get("source_types_json") or "[]"),
+                member_count=int(c.get("member_count") or len(row["member_ids"])),
+                member_ids=sorted(row["member_ids"]),
+                run_id=c.get("run_id"),
+            )
+        )
+    return dict(items=items, limit=limit, offset=offset)
+
+
+def _format_entity(raw, canonical):
+    if raw is None:
+        return None
+    data = dict(raw)
+    if canonical is not None:
+        c = dict(canonical)
+        data["canonical_id"] = c["id"]
+        data["canonical_name"] = c["name"]
+        data["canonical_type"] = c["entity_type"]
+        data["canonical_scope"] = c["scope"]
+        data["aliases"] = json.loads(c.get("aliases_json") or "[]")
+    return data
+
+
 def retrieve(
     store,
     query="",
@@ -150,6 +215,7 @@ def retrieve(
     offset=0,
     validate_forum=True,
     verify_readback=False,
+    use_alignment=True,
 ):
     if not 1 <= limit <= 100 or offset < 0:
         raise ValueError("limit 须为 1 到 100，offset 不能为负")
@@ -170,21 +236,33 @@ def retrieve(
         predicate=predicate,
         limit=limit,
         offset=offset,
+        use_alignment=bool(use_alignment),
     )
     rows = store.read(
         ACTIVE + "MATCH(f)-[:KG_SUBJECT]->(s:KGEntity) "
         "OPTIONAL MATCH(f)-[:KG_OBJECT]->(o:KGEntity) "
-        "WITH src,b,ev,f,s,o WHERE ($eid IS NULL OR s.id=$eid OR o.id=$eid) "
+        "OPTIONAL MATCH(s)-[:KG_ALIGNED_TO]->(cs:KGCanonicalEntity) "
+        "OPTIONAL MATCH(o)-[:KG_ALIGNED_TO]->(co:KGCanonicalEntity) "
+        "WITH src,b,ev,f,s,o,cs,co WHERE ($eid IS NULL OR s.id=$eid OR o.id=$eid "
+        "OR ($use_alignment AND ("
+        "(cs IS NOT NULL AND cs.id=$eid) OR (co IS NOT NULL AND co.id=$eid) "
+        "OR EXISTS { MATCH (req:KGEntity {id:$eid})-[:KG_ALIGNED_TO]->(rc:KGCanonicalEntity) "
+        "WHERE (cs IS NOT NULL AND rc.id=cs.id) OR (co IS NOT NULL AND rc.id=co.id) }"
+        "))) "
         "AND ($predicate IS NULL OR f.predicate=$predicate) AND ($q='' OR "
         "s.normalized_name CONTAINS $q OR o.normalized_name CONTAINS $q "
+        "OR ($use_alignment AND ("
+        "(cs IS NOT NULL AND (cs.normalized_name CONTAINS $q OR coalesce(cs.aliases_search,'') CONTAINS $q)) "
+        "OR (co IS NOT NULL AND (co.normalized_name CONTAINS $q OR coalesce(co.aliases_search,'') CONTAINS $q))"
+        ")) "
         "OR f.search_text CONTAINS $q OR ev.search_text CONTAINS $q OR EXISTS {"
         "MATCH(b)-[:KG_HAS_MENTION]->(m:KGMention)-[:KG_REFERS_TO]->(s) "
         "WHERE toLower(m.data_json) CONTAINS $q}) "
-        "WITH DISTINCT f,s,o ORDER BY f.id SKIP $offset LIMIT $limit "
+        "WITH DISTINCT f,s,o,cs,co ORDER BY f.id SKIP $offset LIMIT $limit "
         "MATCH(src:KGSource)-[:KG_HAS_BUILD]->(b:KGBuild)-[:KG_HAS_EVIDENCE]->(ev:KGEvidence)"
         "-[:KG_SUPPORTS]->(f) WHERE src.active_build_id=b.id AND NOT src.withdrawn "
         "AND ($type IS NULL OR src.source_type=$type) AND ($sid IS NULL OR src.id=$sid) "
-        "RETURN f,s,o,src,b.native_build_id AS native_build_id,collect(ev) AS evidence "
+        "RETURN f,s,o,cs,co,src,b.native_build_id AS native_build_id,collect(ev) AS evidence "
         "ORDER BY f.id,src.id",
         **params,
     )
@@ -215,13 +293,15 @@ def retrieve(
     items = {}
     for row in rows:
         f = row["f"]
+        cs = row.get("cs") if use_alignment else None
+        co = row.get("co") if use_alignment else None
         item = items.setdefault(
             f["id"],
             dict(
                 id=f["id"],
                 **json.loads(f["data_json"]),
-                subject_entity=dict(row["s"]),
-                object_entity=dict(row["o"]) if row["o"] else None,
+                subject_entity=_format_entity(row["s"], cs),
+                object_entity=_format_entity(row["o"], co) if row["o"] else None,
                 sources=[],
             ),
         )

@@ -363,3 +363,35 @@ def test_queries_alignment_status_canonical_entities_and_enriched_retrieve():
     assert obj["canonical_id"] == "d_gimbal"
     assert obj["canonical_name"] == "DJI Air 2S 云台"
     assert "3-axis gimbal" in obj["aliases"]
+
+
+def test_load_online_context_sources_reads_manual_sections_from_artifacts(tmp_path):
+    import json
+    from app.services.knowledge_graph.fusion import load_online_context_sources
+
+    run_dir = tmp_path / "dji-manuals-full" / "source"
+    run_dir.mkdir(parents=True)
+    (run_dir / "source.json").write_text(
+        json.dumps(
+            {
+                "manuals": [
+                    {
+                        "id": "m_air2s",
+                        "pages": {
+                            "p2": {"number": 2, "section_path": "飞行器 / 智能飞行电池"},
+                        },
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    pubs = _sample_publications()
+    settings = SimpleNamespace(
+        sync_database_url=None,
+        document_graph_artifacts_dir=tmp_path,
+    )
+    chunks, sections = load_online_context_sources(pubs, settings)
+    assert chunks == {}
+    assert sections == {("m_air2s", 2): "飞行器 / 智能飞行电池"}

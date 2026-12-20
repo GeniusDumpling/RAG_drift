@@ -242,3 +242,92 @@ def test_bilingual_uav_glossary_hyphen_codes_cosine_tiebreak_and_dedup():
     # Canonical pair ("v_rcn3", "d_rcn3") appears exactly once despite two video publications.
     assert sum(1 for c in cands if (c.left_id, c.right_id) == ("v_rcn3", "d_rcn3")) == 1
     assert stats.total_candidates == len(cands)
+
+
+def test_local_fault_method_noise_gate_and_incremental_embed_flush(tmp_path):
+    forum = _pub(
+        "forum",
+        "t1",
+        "Topic 1",
+        [
+            Entity(id="f_fault", name="motor error 404", entity_type="fault", scope="forum-v2:topic:1"),
+            Entity(id="f_method", name="restart esc", entity_type="method", scope="forum-v2:topic:1"),
+            Entity(id="f_global_fault", name="compass interference", entity_type="fault", scope="v2:global"),
+            Entity(id="f_sw", name="PX4", entity_type="software", scope="v2:global"),
+        ],
+    )
+    vid = _pub(
+        "video",
+        "v1",
+        "PX4 Guide",
+        [
+            Entity(id="v_sw", name="PX4 autopilot", entity_type="software", scope="v2:global"),
+            Entity(id="v_region", name="Shenzhen", entity_type="region", scope="v2:global"),
+            Entity(id="v_comp", name="motor", entity_type="component", scope="v2:video:v1"),
+        ],
+    )
+    assert compatible_types("region", "component") is False
+    assert compatible_types("document", "software") is False
+    assert compatible_types("event", "fault") is False
+    assert compatible_types("region", "region") is True
+
+    fake = FakeEmbedder(
+        {
+            "PX4": [1.0, 0.0, 0.0],
+            "PX4 autopilot": [0.95, 0.31, 0.0],
+            "compass interference": [0.0, 1.0, 0.0],
+        }
+    )
+    # batch_size=1 forces incremental flush per text!
+    emb = CachedEmbedder(fake, tmp_path, batch_size=1)
+    cands, stats = generate_candidates([forum, vid], embedder=emb, top_k=3, min_cosine=0.6)
+    assert stats.skipped_local_noise_nodes == 2
+    assert all(c.left_id not in {"f_fault", "f_method"} and c.right_id not in {"f_fault", "f_method"} for c in cands)
+    assert any({c.left_id, c.right_id} == {"v_sw", "f_sw"} for c in cands)
+    assert fake.calls >= 2
+    # Disk cache file has all flushed lines ready for offline replay.
+    cache_file = tmp_path / "fake-bge-m3.jsonl"
+    assert len(cache_file.read_text(encoding="utf-8").splitlines()) == stats.embed_unique_texts
+
+
+def test_chunked_retrieval_handles_100m_cartesian_pairs_fast():
+    import time
+    import numpy as np
+    from app.services.knowledge_graph.candidates import EntityNode, _retrieve_vector_block
+
+    n_l, n_r, dim = 4000, 4000, 32  # 16M pairs in unit test (tests multi-chunk tiles 8x2)
+    rng = np.random.default_rng(42)
+    mat_l = rng.standard_normal((n_l, dim)).astype(np.float32)
+    mat_l /= np.linalg.norm(mat_l, axis=1, keepdims=True)
+    mat_r = rng.standard_normal((n_r, dim)).astype(np.float32)
+    mat_r /= np.linalg.norm(mat_r, axis=1, keepdims=True)
+    # Plant an exact high-similarity match across chunk boundary (index 3500 <-> 3700).
+    mat_r[3700] = mat_l[3500]
+
+    left_reps = [
+        EntityNode(
+            ref=f"v/{i}", source_id="v", source_type="video", external_id="v",
+            original_id=f"l{i}", canonical_id=f"l{i}", name=f"e{i}",
+            normalized_name=f"e{i}", entity_type="component", scope="v2:global",
+            scope_kind="global", model="", pub_models=frozenset(), pub_title_norm="",
+        )
+        for i in range(n_l)
+    ]
+    right_reps = [
+        EntityNode(
+            ref=f"f/{j}", source_id="f", source_type="forum", external_id="f",
+            original_id=f"r{j}", canonical_id=f"r{j}", name=f"r{j}",
+            normalized_name=f"r{j}", entity_type="component", scope="v2:global",
+            scope_kind="global", model="", pub_models=frozenset(), pub_title_norm="",
+        )
+        for j in range(n_r)
+    ]
+    t0 = time.monotonic()
+    hits = _retrieve_vector_block(
+        list(range(n_l)), list(range(n_r)), left_reps, right_reps, mat_l, mat_r,
+        top_k=5, min_cosine=0.80,
+    )
+    elapsed = time.monotonic() - t0
+    assert (3500, 3700) in hits
+    assert hits[(3500, 3700)] >= 0.999
+    assert elapsed < 5.0

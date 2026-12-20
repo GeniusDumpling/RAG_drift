@@ -117,6 +117,16 @@ def main(argv=None) -> int:
     parser.add_argument("--min-cosine", type=float, default=DEFAULT_MIN_COSINE)
     parser.add_argument("--lexical-top-k", type=int, default=DEFAULT_LEXICAL_TOP_K)
     parser.add_argument("--no-cluster-guard", action="store_true")
+    parser.add_argument(
+        "--include-local-fault-method",
+        action="store_true",
+        help="Include topic_local/video_local fault and method entities in candidate recall",
+    )
+    parser.add_argument(
+        "--no-online-context",
+        action="store_true",
+        help="Skip PostgreSQL video_chunks and disk manual_sections lookup in Neo4j mode",
+    )
     parser.add_argument("--cache-only", action="store_true", help="Replay strictly from local cache")
     parser.add_argument("--force", action="store_true", help="Force rebuild even if active run matches")
     parser.add_argument("--dry-run", action="store_true", help="Compute alignment without writing to Neo4j")
@@ -147,6 +157,8 @@ def main(argv=None) -> int:
             lexical_top_k=args.lexical_top_k,
             cache_only=args.cache_only,
             cluster_guard=not args.no_cluster_guard,
+            skip_local_fault_method=not args.include_local_fault_method,
+            load_online_context=False,
             force=args.force,
             dry_run=True,
         )
@@ -170,6 +182,8 @@ def main(argv=None) -> int:
             lexical_top_k=args.lexical_top_k,
             cache_only=args.cache_only,
             cluster_guard=not args.no_cluster_guard,
+            skip_local_fault_method=not args.include_local_fault_method,
+            load_online_context=not args.no_online_context,
             force=args.force,
             dry_run=args.dry_run,
         )

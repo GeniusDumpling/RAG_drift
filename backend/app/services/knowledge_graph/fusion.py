@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import uuid
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -31,7 +34,8 @@ from .schema import Publication, digest, encode, normalized
 from .semantic import Candidate, build_entity_contexts, scope_kind, semantic_matches
 from .storage import load_active_publications, projection, publish_alignment
 
-FUSION_PIPELINE_VERSION = "v3:blocking+bge-m3+two-stage-score+cluster-guard"
+FUSION_PIPELINE_VERSION = "v3.1:block-chunked+bge-m3+two-stage-score+cluster-guard"
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,8 @@ class FusionConfig:
     lexical_top_k: int = DEFAULT_LEXICAL_TOP_K
     cache_only: bool = False
     cluster_guard: bool = True
+    skip_local_fault_method: bool = True
+    load_online_context: bool = True
     force: bool = False
     dry_run: bool = False
 
@@ -81,6 +87,88 @@ class FusionResult:
 def source_builds_hash(publications: list[Publication]) -> str:
     pairs = sorted((p.source_id, p.build_id) for p in publications)
     return digest(pairs)
+
+
+def load_online_context_sources(
+    publications: list[Publication],
+    settings,
+) -> tuple[dict[str, str], dict[tuple[str, int], str]]:
+    """Load referenced video chunk texts from PostgreSQL and manual section paths from disk."""
+    video_chunks: dict[str, str] = {}
+    manual_sections: dict[tuple[str, int], str] = {}
+
+    chunk_uuids: list[uuid.UUID] = []
+    seen_chunks: set[uuid.UUID] = set()
+    manual_ids: set[str] = set()
+    for pub in publications:
+        if pub.source_type == "video":
+            for ent in pub.entities:
+                for m in ent.mentions:
+                    raw_cid = m.locator.get("chunk_id")
+                    if isinstance(raw_cid, str):
+                        try:
+                            uid = uuid.UUID(raw_cid)
+                        except ValueError:
+                            continue
+                        if uid not in seen_chunks:
+                            seen_chunks.add(uid)
+                            chunk_uuids.append(uid)
+        elif pub.source_type == "document":
+            manual_ids.add(pub.external_id)
+
+    db_url = getattr(settings, "sync_database_url", None)
+    if chunk_uuids and db_url:
+        try:
+            from sqlalchemy import select
+            from sqlalchemy.orm import Session
+
+            from app.models.content import ContentChunk
+            from app.services.graph_storage import get_shared_sync_engine
+
+            engine = get_shared_sync_engine(db_url)
+            with Session(engine) as session:
+                for start in range(0, len(chunk_uuids), 500):
+                    batch = chunk_uuids[start : start + 500]
+                    rows = session.execute(
+                        select(ContentChunk.id, ContentChunk.display_text).where(
+                            ContentChunk.id.in_(batch)
+                        )
+                    ).all()
+                    for cid, text in rows:
+                        if isinstance(text, str) and text.strip():
+                            video_chunks[str(cid)] = text
+        except Exception as exc:  # pragma: no cover - fallback when PG is offline
+            logger.warning("线上视频切片语境回查失败，将降级使用 Publication 引文: %s", exc)
+
+    artifacts_dir = getattr(settings, "document_graph_artifacts_dir", None)
+    if manual_ids and artifacts_dir is not None:
+        base_dir = Path(artifacts_dir)
+        if base_dir.is_dir():
+            remaining = set(manual_ids)
+            source_files = sorted(
+                base_dir.rglob("source.json"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for sf in source_files:
+                if not remaining:
+                    break
+                try:
+                    bundle = json.loads(sf.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                for manual in bundle.get("manuals") or []:
+                    mid = manual.get("id")
+                    if not isinstance(mid, str) or mid not in remaining:
+                        continue
+                    for page in (manual.get("pages") or {}).values():
+                        num = page.get("number")
+                        sec = (page.get("section_path") or "").strip()
+                        if isinstance(num, int) and sec:
+                            manual_sections[(mid, num)] = sec
+                    remaining.discard(mid)
+
+    return video_chunks, manual_sections
 
 
 def canonicalize_facts(
@@ -315,6 +403,7 @@ async def run_fusion(
         top_k=config.top_k,
         min_cosine=config.min_cosine,
         lexical_top_k=config.lexical_top_k,
+        skip_local_fault_method=config.skip_local_fault_method,
     )
 
     contexts = build_entity_contexts(
@@ -507,6 +596,17 @@ async def fuse_store(
                 link_rows=(),
                 usage={},
             )
+
+    if (
+        config.load_online_context
+        and publications
+        and (video_chunks is None or manual_sections is None)
+    ):
+        loaded_chunks, loaded_sections = load_online_context_sources(publications, settings)
+        if video_chunks is None:
+            video_chunks = loaded_chunks
+        if manual_sections is None:
+            manual_sections = loaded_sections
 
     result = await run_fusion(
         publications,
